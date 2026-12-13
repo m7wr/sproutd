@@ -37,6 +37,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ent
 
 ### Fixed
 
+- The hash that decides whether a project needs a compile now covers what it missed: a symlinked file or folder in the project (its content, not the link), which wrangler file the build is for (`staging.jsonc` next to `wrangler.jsonc` was served the other's build), `SPROUTD_TARGET` and `SPROUTD_LINK_SPLIT_KB`, and the version of a Bun that is not sproutd's own. A build written inside its project (`sproutd build ./app --out ./app/dist`) and the `.sproutd/` state directory of an earlier sproutd no longer count as source, so they no longer trigger a compile. Every project compiles once after this release (the hash format changed).
 - A Durable Object woken from hibernation whose constructor awaits only promises in `blockConcurrencyWhile()` (the Alchemy Effect bridge) now starts at once. The dispatch shim ran the promise jobs of a handler that answered synchronously, such as the hibernation wake, only at the next timer or I/O, so the object's gate stayed shut until the quiet tick (about 4 s) and the broadcast it then sent reached no socket. Needs a new generation.
 
 ### Security

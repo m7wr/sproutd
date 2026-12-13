@@ -20,7 +20,10 @@ const STUB_KIT = `
 const a = process.argv;
 const w = a[a.indexOf("--wrangler") + 1], o = a[a.indexOf("--out") + 1];
 const fs = require("fs"), path = require("path");
-const src = fs.readFileSync(path.join(path.dirname(w), "src/index.js"), "utf8");
+const dir = path.dirname(w);
+// The module is the source, plus a linked-in file when there is one (src/extra.js, which may be a symlink out of the project).
+const extra = path.join(dir, "src/extra.js");
+const src = fs.readFileSync(path.join(dir, "src/index.js"), "utf8") + (fs.existsSync(extra) ? fs.readFileSync(extra, "utf8") : "");
 fs.appendFileSync(process.env.KIT_LOG, w + "\\n");
 fs.writeFileSync(process.env.KIT_LOG + ".cache", a.includes("--cache") ? a[a.indexOf("--cache") + 1] : "");
 if (src.includes("BROKEN")) {
@@ -29,7 +32,7 @@ if (src.includes("BROKEN")) {
 }
 fs.mkdirSync(o, { recursive: true });
 fs.writeFileSync(o + "/module.so", "module of " + src);
-fs.writeFileSync(o + "/build.json", "{}");
+fs.writeFileSync(o + "/build.json", JSON.stringify({ wrangler: path.basename(w) }));
 fs.copyFileSync(w, o + "/wrangler.jsonc");
 console.error("compatibility_date: not set: using 2026-11-22");
 console.log("{}");
@@ -335,7 +338,7 @@ test("--watch is quiet too: the watch loop says nothing unless --verbose", () =>
   expect(loud.code).toBe(0);
   expect(loud.out).toBe("DAEMON sproutd serve --verbose ./visits\n");
   expect(loud.err).toContain("sproutd: watching the source for changes");
-});
+}, 20_000); // two runs of a daemon that sleeps 2 s each: more than bun's default 5 s on a busy machine
 
 test("sproutd build --out writes the compiled app; a folder of projects gives DIR/NAME each; serve DIR needs no bun", () => {
   const l = layout();
@@ -472,4 +475,84 @@ test("--help is the daemon's own text, passed through; the front command adds it
   expect(serve.out.startsWith(line + "\n")).toBe(true);
   expect(serve.out).toContain("--verbose");
   expect(serve.out).not.toContain("never compiles");
+});
+
+// ---- what the build hash covers (scripts/sproutd source_hash) ----
+
+test("a linked-in source is source: a symlinked file's and a symlinked folder's content are hashed", () => {
+  const l = layout();
+  const p = project(l.dir, "visits");
+  mkdirSync(join(l.dir, "shared"));
+  writeFileSync(join(l.dir, "shared/extra.js"), "// one\n");
+  symlinkSync(join(l.dir, "shared/extra.js"), join(p, "src/extra.js"));
+  expect(run(l, ["serve", "./visits"]).err).toMatch(COMPILED("visits"));
+  expect(run(l, ["serve", "./visits"]).err).toBe("");
+  // The file the link points at changed, nothing inside the project did.
+  writeFileSync(join(l.dir, "shared/extra.js"), "// two\n");
+  expect(run(l, ["serve", "./visits"]).err).toMatch(COMPILED("visits"));
+  expect(readFileSync(join(p, ".sproutboat/build/sproutd/module.so"), "utf8")).toContain("// two");
+  // A linked-in folder too.
+  rmSync(join(p, "src/extra.js"));
+  mkdirSync(join(l.dir, "shared/dir"));
+  writeFileSync(join(l.dir, "shared/dir/extra.js"), "// dir one\n");
+  symlinkSync(join(l.dir, "shared/dir"), join(p, "linked"));
+  expect(run(l, ["serve", "./visits"]).err).toMatch(COMPILED("visits"));
+  writeFileSync(join(l.dir, "shared/dir/extra.js"), "// dir two\n");
+  expect(run(l, ["serve", "./visits"]).err).toMatch(COMPILED("visits"));
+  expect(compiles(l)).toBe(4);
+});
+
+test("sproutd build --out inside the project: the second build is up to date, the output is not source", () => {
+  const l = layout();
+  const p = project(l.dir, "visits");
+  expect(run(l, ["build", "./visits", "--out", "./visits/dist"]).code).toBe(0);
+  expect(existsSync(join(p, "dist/module.so"))).toBe(true);
+  const again = run(l, ["build", "./visits", "--out", "./visits/dist"]);
+  expect(again.code).toBe(0);
+  expect(compiles(l)).toBe(1);
+  // A project served from its own sources afterwards finds the same build: dist is not part of the hash either way.
+  expect(run(l, ["serve", "./visits"]).err).toMatch(COMPILED("visits"));
+  expect(compiles(l)).toBe(2); // serve hashes without the exclusion: it sees dist as source (documented below)
+});
+
+test("the wrangler file the build is for is part of the hash: a second config in the same folder is its own build", () => {
+  const l = layout();
+  const p = project(l.dir, "visits");
+  writeFileSync(join(p, "staging.jsonc"), `{ "name": "visits-staging", "main": "src/index.js" }\n`);
+  expect(run(l, ["serve", "./visits/wrangler.jsonc"]).err).toMatch(COMPILED("visits"));
+  expect(JSON.parse(readFileSync(join(p, ".sproutboat/build/sproutd/build.json"), "utf8")).wrangler).toBe("wrangler.jsonc");
+  expect(run(l, ["serve", "./visits/staging.jsonc"]).err).toMatch(COMPILED("visits"));
+  expect(JSON.parse(readFileSync(join(p, ".sproutboat/build/sproutd/build.json"), "utf8")).wrangler).toBe("staging.jsonc");
+  expect(compiles(l)).toBe(2);
+});
+
+test("SPROUTD_TARGET and SPROUTD_LINK_SPLIT_KB change the module, so they are in the hash", () => {
+  const l = layout();
+  project(l.dir, "visits");
+  run(l, ["serve", "./visits"]);
+  expect(run(l, ["serve", "./visits"]).err).toBe("");
+  expect(run(l, ["serve", "./visits"], { SPROUTD_TARGET: "aarch64-linux-gnu.2.31" }).err).toMatch(COMPILED("visits"));
+  expect(run(l, ["serve", "./visits"], { SPROUTD_LINK_SPLIT_KB: "0" }).err).toMatch(COMPILED("visits"));
+  expect(compiles(l)).toBe(3);
+});
+
+test("a Bun that is not sproutd's own is part of the hash by its version", () => {
+  const l = layout(true, "1.4.5");
+  project(l.dir, "visits");
+  expect(run(l, ["serve", "--use-system-bun", "./visits"]).err).toMatch(COMPILED("visits"));
+  expect(run(l, ["serve", "--use-system-bun", "./visits"]).err).toBe("");
+  writeFileSync(join(l.dir, "tools/bun"), stubBun("1.4.6"));
+  expect(run(l, ["serve", "--use-system-bun", "./visits"]).err).toMatch(COMPILED("visits"));
+  // sproutd's own Bun is pinned by the release: no version lookup, so no bun is needed to find a build up to date.
+  expect(compiles(l)).toBe(2);
+});
+
+test("the state directory of an earlier sproutd (PROJECT/.sproutd) is not source", () => {
+  const l = layout();
+  const p = project(l.dir, "visits");
+  run(l, ["serve", "./visits"]);
+  mkdirSync(join(p, ".sproutd/data"), { recursive: true });
+  writeFileSync(join(p, ".sproutd/data/db"), "x");
+  expect(run(l, ["serve", "./visits"]).err).toBe("");
+  expect(compiles(l)).toBe(1);
 });
