@@ -790,6 +790,7 @@ test("a compile that finishes on a source that has changed since is dropped, not
   const s = session(l, ["./visits"], { SPROUTD_WATCH_POLL_S: "3600" });
   await s.up();
   await waitFor("inotifywait", () => existsSync(l.log + ".inotify"));
+  await sleep(1000); // the loop's first look at the sources has been made
   setDelay(l, 1.5);
   const seen = new Set<string>();
   const sample = () => seen.add(readModule(p));
@@ -898,6 +899,7 @@ test("with inotifywait events wake the loop, the hash still decides, and the wat
   const s = session(l, ["./visits"], { SPROUTD_WATCH_POLL_S: "3600" });
   await s.up();
   await waitFor("inotifywait", () => existsSync(l.log + ".inotify"));
+  await sleep(1000); // the loop's first look at the sources has been made
   const [pid, ...argv] = readFileSync(l.log + ".inotify", "utf8").trim().split(" ");
   expect(argv).toContain("-r");
   expect(argv).toContain("-m");
@@ -934,6 +936,7 @@ test("with inotifywait, saves during a compile restart it too, and an inotifywai
   const s = session(l, ["./visits"], { SPROUTD_WATCH_POLL_S: "3600" });
   await s.up();
   await waitFor("inotifywait", () => existsSync(l.log + ".inotify"));
+  await sleep(1000); // the loop's first look at the sources has been made
   const pid = Number(readFileSync(l.log + ".inotify", "utf8").split(" ")[0]);
   setDelay(l, 4);
   writeSrc(p, "v2");
@@ -960,6 +963,7 @@ test("stopping serve --watch (TERM) kills a compile in flight and inotifywait, a
   const s = session(l, ["./visits"], { SPROUTD_WATCH_POLL_S: "3600" });
   await s.up();
   await waitFor("inotifywait", () => existsSync(l.log + ".inotify"));
+  await sleep(1000); // the loop's first look at the sources has been made
   const ino = Number(readFileSync(l.log + ".inotify", "utf8").split(" ")[0]);
   setDelay(l, 60);
   writeSrc(p, "v2");
@@ -980,7 +984,7 @@ test("with a real inotifywait, a save is built", async () => {
   const s = session(l, ["./visits"], { PATH: `${join(l.dir, "tools")}:${process.env.PATH}`, SPROUTD_WATCH_POLL_S: "3600" });
   await s.up();
   await waitFor("the loop", () => s.err().includes("(inotifywait)"));
-  await sleep(500);
+  await sleep(1000);
   writeSrc(p, "v2");
   await waitFor("the rebuild", () => readModule(p) === moduleOf("v2"), 5_000);
   await s.stop();
