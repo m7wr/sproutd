@@ -45,7 +45,7 @@ export const PORFFOR_MANIFEST: PatchedManifest = new Proxy({} as PatchedManifest
 // without a sibling checkout; the sha256 check in archive() fails loudly if this commit no longer holds the bytes.
 // Also the commit the compile kit takes the runtime's wrap.ts and source.ts from, so both come from the tree the
 // generation was built with (build/kit.ts imports this pin; it does not keep one of its own).
-export const PORFFOR_PACKAGES_COMMIT = "a02f76e7cef240faeeb786908c1c371fd8ce060f";
+export const PORFFOR_PACKAGES_COMMIT = "d029ac467a2b4be40eda69a55d349b4f0587229c";
 export const PORFFOR = {
   get channel() { return loadManifest().upstream.channel; },
   /** The upstream commit the series is applied to. */
