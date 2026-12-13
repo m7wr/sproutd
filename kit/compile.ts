@@ -217,6 +217,33 @@ export function stripJsonc(text: string): string {
   return out;
 }
 
+/**
+ * A wrangler.toml as the object a wrangler.jsonc would be. Bun's own TOML parser reads it; a value JSON cannot hold
+ * (TOML's date and time values, which an unquoted `compatibility_date = 2024-05-01` produces, and `inf` or
+ * `nan`) is refused with the key it is at, so it cannot change meaning on the way to JSON.
+ */
+export function parseWranglerToml(text: string, file: string): Record<string, unknown> {
+  let parsed: unknown;
+  try {
+    parsed = Bun.TOML.parse(text);
+  } catch (error) {
+    const why = String(error instanceof Error ? error.message : error).replace(/^SyntaxError:\s*/, "").replace(/^TOML Parse error:\s*/, "");
+    refuse("wrangler", `${file} is not valid TOML: ${why.slice(0, 200)}`);
+  }
+  const check = (value: unknown, path: string): void => {
+    // Bun reads TOML dates and times as Temporal objects (a Date in older builds): anything that is not a plain table or array.
+    const plain = value === null || typeof value !== "object" || Array.isArray(value) || [Object.prototype, null].includes(Object.getPrototypeOf(value));
+    if (!plain)
+      refuse("wrangler", `${file}: \`${path}\` is a TOML date or time value: put it in quotes if it is a string (for example compatibility_date = "2024-05-01")`);
+    if (typeof value === "number" && !Number.isFinite(value)) refuse("wrangler", `${file}: \`${path}\` is not a finite number`);
+    if (Array.isArray(value)) value.forEach((entry, index) => check(entry, `${path}[${index}]`));
+    else if (isObject(value)) for (const [key, entry] of Object.entries(value)) check(entry, path === "" ? key : `${path}.${key}`);
+  };
+  check(parsed, "");
+  if (!isObject(parsed)) refuse("wrangler", `${file}: the top level is not a table`);
+  return parsed;
+}
+
 // Every top-level field of Wrangler's config, classified as `sproutd serve`
 // classifies it (src/sproutd-wrangler.h field_table): the kit refuses what the
 // daemon has no engine for, and a field neither knows: a misspelt field must
@@ -283,12 +310,19 @@ const sorted = (names: string[]) => [...new Set(names)].sort();
 export function readProject(wranglerPath: string): WranglerProject {
   const file = resolve(wranglerPath);
   if (!existsSync(file)) refuse("wrangler", `${file} does not exist`);
-  const text = readFileSync(file, "utf8");
+  let text = readFileSync(file, "utf8");
   let config: unknown;
-  try {
-    config = JSON.parse(stripJsonc(text));
-  } catch (error) {
-    refuse("wrangler", `${file} is not JSON or JSONC: ${String(error).slice(0, 200)}`);
+  if (file.endsWith(".toml")) {
+    // TOML is the same config in another syntax: parse it, then take the one path JSON takes. What is written out for the
+    // daemon (`wrangler.jsonc`) is this object as JSON, so the daemon never reads TOML.
+    config = parseWranglerToml(text, file);
+    text = `${JSON.stringify(config, null, 2)}\n`;
+  } else {
+    try {
+      config = JSON.parse(stripJsonc(text));
+    } catch (error) {
+      refuse("wrangler", `${file} is not JSON or JSONC: ${String(error).slice(0, 200)}`);
+    }
   }
   if (!isObject(config)) refuse("wrangler", `${file}: the top level is not an object`);
 

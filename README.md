@@ -95,8 +95,8 @@ curl http://visits.localhost:8787/    # Visit 1
 curl http://visits.localhost:8787/    # Visit 2
 ```
 
-`sproutd serve` takes a project (its directory or its `wrangler.jsonc` / `wrangler.json`;
-`wrangler.toml` is not read), a folder of projects, or apps compiled already. It compiles each project
+`sproutd serve` takes a project (its directory or its `wrangler.json`, `wrangler.jsonc` or
+`wrangler.toml`), a folder of projects, or apps compiled already. It compiles each project
 whose source changed into `PROJECT/.sproutboat/build/sproutd/` (builds are also kept by
 source hash in `~/.cache/sproutd/apps/`, so a restart with unchanged source starts at once),
 then serves. It listens on `127.0.0.1:8787` by default. State (KV, D1, R2, Durable Objects)
@@ -201,8 +201,6 @@ The full table is in [COMPATIBILITY.md](COMPATIBILITY.md).
   tables, inlined assets) has a 1 MiB region, and the shared runtime uses part of it, so an
   app has 526,128 bytes. An app over it is refused at compile with
   `static data exceeds module ABI region` ([#23](https://github.com/sproutboat/sproutd/issues/23)).
-- **No `wrangler.toml`.** Use `wrangler.json` or `wrangler.jsonc`
-  ([#37](https://github.com/sproutboat/sproutd/issues/37)).
 
 ### Known issues
 

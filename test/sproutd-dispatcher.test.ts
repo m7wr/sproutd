@@ -297,14 +297,94 @@ test("a compile error: the kit's reason with its file:line, the COMPATIBILITY.md
   expect(existsSync(join(l.dir, "home/.cache/sproutd/apps")) ? readdirSync(join(l.dir, "home/.cache/sproutd/apps")).filter((f) => !f.startsWith(".")) : []).toEqual([]);
 });
 
-test("a wrangler.toml is refused in one line: sproutd reads wrangler.jsonc or wrangler.json", () => {
+/** A project whose only config is a wrangler.toml (the stub kit copies the file; the real kit writes the JSON of it). */
+function tomlProject(dir: string, name: string, files: string[] = ["wrangler.toml"]) {
+  mkdirSync(join(dir, name, "src"), { recursive: true });
+  for (const file of files) writeFileSync(join(dir, name, file), file.endsWith(".toml") ? `name = "${name}"\nmain = "src/index.js"\n` : `{ "name": "${name}", "main": "src/index.js" }\n`);
+  writeFileSync(join(dir, name, "src/index.js"), "export default { fetch() { return new Response('hi') } }");
+  return join(dir, name);
+}
+const kitFiles = (l: ReturnType<typeof layout>) => (existsSync(l.log) ? readFileSync(l.log, "utf8").split("\n").filter(Boolean).map((p) => p.split("/").pop()) : []);
+
+test("a project with only a wrangler.toml is compiled and served; the daemon gets the JSON copy beside the module", () => {
   const l = layout();
-  mkdirSync(join(l.dir, "tomlapp"));
-  writeFileSync(join(l.dir, "tomlapp/wrangler.toml"), 'name = "x"\n');
+  tomlProject(l.dir, "tomlapp");
   const r = run(l, ["serve", "./tomlapp"]);
+  expect(r.code).toBe(0);
+  expect(r.err).toMatch(COMPILED("tomlapp"));
+  expect(r.out).toBe("DAEMON sproutd serve ./tomlapp\n");
+  expect(kitFiles(l)).toEqual(["wrangler.toml"]);
+  expect(existsSync(join(l.dir, "tomlapp/.sproutboat/build/sproutd/wrangler.jsonc"))).toBe(true);
+  // Up to date the second time: nothing is compiled again.
+  expect(run(l, ["serve", "./tomlapp"]).err).toBe("");
+  expect(compiles(l)).toBe(1);
+  // A file target names the TOML itself.
+  expect(run(l, ["serve", "./tomlapp/wrangler.toml"]).out).toBe("DAEMON sproutd serve ./tomlapp/wrangler.toml\n");
+  expect(compiles(l)).toBe(1);
+}, 30000);
+
+test("a changed wrangler.toml is a changed source: the project compiles again", () => {
+  const l = layout();
+  const dir = tomlProject(l.dir, "tomlapp");
+  run(l, ["serve", "./tomlapp"]);
+  writeFileSync(join(dir, "wrangler.toml"), 'name = "tomlapp"\nmain = "src/index.js"\n[vars]\nX = "1"\n');
+  expect(run(l, ["serve", "./tomlapp"]).err).toMatch(COMPILED("tomlapp"));
+  expect(compiles(l)).toBe(2);
+}, 30000);
+
+test("several config files: Wrangler's order, the first of wrangler.json, wrangler.jsonc, wrangler.toml wins and nothing is merged", () => {
+  const l = layout();
+  tomlProject(l.dir, "all", ["wrangler.toml", "wrangler.jsonc", "wrangler.json"]);
+  tomlProject(l.dir, "two", ["wrangler.toml", "wrangler.jsonc"]);
+  tomlProject(l.dir, "jsons", ["wrangler.jsonc", "wrangler.json"]);
+  expect(run(l, ["build", "./all"]).code).toBe(0);
+  expect(run(l, ["build", "./two"]).code).toBe(0);
+  expect(run(l, ["build", "./jsons"]).code).toBe(0);
+  expect(kitFiles(l)).toEqual(["wrangler.json", "wrangler.jsonc", "wrangler.json"]);
+  // The JSON copy is for a TOML that was read, so a project that was read from JSON has none.
+  expect(existsSync(join(l.dir, "all/.sproutboat/build/sproutd/wrangler.jsonc"))).toBe(false);
+  expect(existsSync(join(l.dir, "two/.sproutboat/build/sproutd/wrangler.jsonc"))).toBe(false);
+}, 30000);
+
+test("a project that moves from wrangler.toml to wrangler.jsonc does not keep the old JSON copy", () => {
+  const l = layout();
+  const dir = tomlProject(l.dir, "moved");
+  run(l, ["serve", "./moved"]);
+  const copy = join(dir, ".sproutboat/build/sproutd/wrangler.jsonc");
+  expect(existsSync(copy)).toBe(true);
+  rmSync(join(dir, "wrangler.toml"));
+  writeFileSync(join(dir, "wrangler.jsonc"), '{ "name": "moved", "main": "src/index.js" }\n');
+  expect(run(l, ["serve", "./moved"]).err).toMatch(COMPILED("moved"));
+  expect(existsSync(copy)).toBe(false);
+}, 30000);
+
+test("a folder of projects serves its wrangler.toml projects too", () => {
+  const l = layout();
+  mkdirSync(join(l.dir, "apps"));
+  tomlProject(join(l.dir, "apps"), "toml-one");
+  project(join(l.dir, "apps"), "json-one");
+  const r = run(l, ["serve", "./apps"]);
+  expect(r.code).toBe(0);
+  expect(r.err).not.toContain("skipping");
+  expect(compiles(l)).toBe(2);
+  expect(existsSync(join(l.dir, "apps/toml-one/.sproutboat/build/sproutd/module.so"))).toBe(true);
+}, 30000);
+
+test("build --out of a wrangler.toml project writes wrangler.jsonc, build.json and module.so", () => {
+  const l = layout();
+  tomlProject(l.dir, "tomlapp");
+  const r = run(l, ["build", "./tomlapp", "--out", "./release/tomlapp"]);
+  expect(r.code).toBe(0);
+  expect(readdirSync(join(l.dir, "release/tomlapp")).sort()).toEqual(["build.json", "module.so", "wrangler.jsonc"]);
+});
+
+test("no config file at all names the three it looks for", () => {
+  const l = layout();
+  mkdirSync(join(l.dir, "empty"));
+  const r = run(l, ["build", "./empty"]);
   expect(r.code).toBe(1);
-  expect(r.err).toContain("not wrangler.toml");
-  expect(r.err).toContain("COMPATIBILITY.md");
+  expect(r.err).toContain("no wrangler.json, wrangler.jsonc or wrangler.toml");
+  expect(r.err).not.toContain("not wrangler.toml");
 });
 
 test("--watch is the front command's (the daemon never sees it); option values are never taken for a target", () => {

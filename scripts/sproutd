@@ -1,7 +1,7 @@
 #!/bin/sh
 # sproutd, the front command. It compiles a Wrangler project when its source changed, then hands over to the daemon.
 #
-#   sproutd serve ./my-app            a project (a wrangler.jsonc or wrangler.json and its source): compile if needed, serve
+#   sproutd serve ./my-app            a project (a wrangler.jsonc, wrangler.json or wrangler.toml and its source): compile if needed, serve
 #   sproutd serve ./my-app/wrangler.jsonc
 #   sproutd serve ./apps              a folder of projects: compile each one that changed, serve them all
 #   sproutd serve ./release           apps compiled already (module.so, wrangler.jsonc, build.json): serve, no Bun needed
@@ -71,12 +71,11 @@ cache_root() {
   else die "HOME is not set: set XDG_CACHE_HOME for the build cache"; fi
 }
 
-# What a directory holds: prebuilt (a compiled app: module.so), project (a wrangler.jsonc or wrangler.json), toml (only a
-# wrangler.toml, which neither the kit nor the daemon reads), or other (a folder of apps, or nothing yet).
+# What a directory holds: prebuilt (a compiled app: module.so), project (a wrangler.json, wrangler.jsonc or wrangler.toml), or
+# other (a folder of apps, or nothing yet).
 kind_of() {
   if [ -f "$1/module.so" ]; then echo prebuilt
-  elif [ -f "$1/wrangler.jsonc" ] || [ -f "$1/wrangler.json" ]; then echo project
-  elif [ -f "$1/wrangler.toml" ]; then echo toml
+  elif [ -f "$1/wrangler.json" ] || [ -f "$1/wrangler.jsonc" ] || [ -f "$1/wrangler.toml" ]; then echo project
   else echo other; fi
 }
 
@@ -85,12 +84,12 @@ app_name() {
   ( CDPATH='' cd -P "$1" 2>/dev/null && basename "$(pwd)" ) || basename "$1"
 }
 
+# The project's config file, in Wrangler's order: the first of wrangler.json, wrangler.jsonc, wrangler.toml wins, and the
+# others are not read (Wrangler's findWranglerConfig does the same, and does not merge them).
 wrangler_of() {
-  if [ -f "$1/wrangler.jsonc" ]; then echo "$1/wrangler.jsonc"; else echo "$1/wrangler.json"; fi
-}
-
-toml_refusal() {
-  die "$1: sproutd reads wrangler.jsonc or wrangler.json, not wrangler.toml. Write the same settings as wrangler.jsonc. See COMPATIBILITY.md: $COMPAT_URL"
+  if [ -f "$1/wrangler.json" ]; then echo "$1/wrangler.json"
+  elif [ -f "$1/wrangler.jsonc" ]; then echo "$1/wrangler.jsonc"
+  else echo "$1/wrangler.toml"; fi
 }
 
 # The hash a build is kept under: the kit (its manifest names every kit file by SHA-256), which wrangler file the build is
@@ -289,6 +288,12 @@ ensure_built() {
   mkdir -p "$bout" || die "cannot make $bout"
   place "$from/build.json" "$bout/build.json"
   place "$from/module.so" "$bout/module.so"
+  # The daemon reads JSON only: a wrangler.toml project gets the kit's JSON copy of it beside the module, and any other
+  # project must not keep one from an earlier build.
+  case $wrangler in
+    *.toml) place "$from/wrangler.jsonc" "$bout/wrangler.jsonc" ;;
+    *) rm -f "$bout/wrangler.jsonc" ;;
+  esac
   printf '%s\n' "$hash" > "$bout/source.sha256.tmp.$$" && mv -f "$bout/source.sha256.tmp.$$" "$bout/source.sha256"
 }
 
@@ -297,8 +302,7 @@ projects_of() {
   t=$1
   if [ -f "$t" ]; then
     case $(basename "$t") in
-      wrangler.toml) toml_refusal "$t" ;;
-      wrangler.jsonc | wrangler.json | *.jsonc | *.json) printf '%s\t%s\n' "$(dirname "$t")" "$t" ;;
+      wrangler.jsonc | wrangler.json | wrangler.toml | *.jsonc | *.json | *.toml) printf '%s\t%s\n' "$(dirname "$t")" "$t" ;;
     esac
     return 0
   fi
@@ -306,14 +310,12 @@ projects_of() {
   case $(kind_of "$t") in
     prebuilt) ;;
     project) printf '%s\t%s\n' "$t" "$(wrangler_of "$t")" ;;
-    toml) toml_refusal "$t/wrangler.toml" ;;
     other)
       for sub in "$t"/*/; do
         [ -d "$sub" ] || continue
         sub=${sub%/}
         case $(kind_of "$sub") in
           project) printf '%s\t%s\n' "$sub" "$(wrangler_of "$sub")" ;;
-          toml) say "sproutd: skipping $sub: it has a wrangler.toml, and sproutd reads wrangler.jsonc or wrangler.json" ;;
         esac
       done
       ;;
@@ -355,7 +357,7 @@ cmd_serve() {
   if [ "$help" = 1 ]; then
     daemon_help serve --help || exit $?
     printf '\n%s\n' "From the sproutd front command:
-  TARGET may also be a project (its wrangler.jsonc or wrangler.json, and its source) or a folder of projects: each one whose
+  TARGET may also be a project (its wrangler.json, wrangler.jsonc or wrangler.toml, and its source) or a folder of projects: each one whose
   source changed is compiled first (with sproutd's own Bun), into PROJECT/.sproutboat/build/sproutd/. Apps compiled
   already (module.so, wrangler.jsonc, build.json) are served as they are.
   -w, --watch                    Recompile a project when its source changes; a failed compile keeps the last build serving.
@@ -463,7 +465,7 @@ cmd_build() {
       --use-system-bun) USE_SYSTEM_BUN=1; shift ;;
       -h | --help)
         printf '%s\n' "usage: sproutd build TARGET [--out DIR] [--use-system-bun]
-  TARGET is a project (a wrangler.jsonc or wrangler.json, or its directory) or a folder of projects.
+  TARGET is a project (a wrangler.json, wrangler.jsonc or wrangler.toml, or its directory) or a folder of projects.
   Without --out, the build goes to PROJECT/.sproutboat/build/sproutd/, where sproutd serve PROJECT finds it.
   With --out, DIR gets module.so, wrangler.jsonc and build.json (a folder of projects: DIR/NAME for each), which
   sproutd serve DIR serves anywhere. --use-system-bun compiles with the bun on PATH (Bun $BUN_MIN or later)."
@@ -488,7 +490,7 @@ cmd_build() {
     folder=0
     if [ -d "$t" ] && [ "$(kind_of "$t")" = other ]; then folder=1; fi
     list=$(projects_of "$t")
-    [ -n "$list" ] || die "$t: no wrangler.jsonc or wrangler.json in it or in its folders"
+    [ -n "$list" ] || die "$t: no wrangler.json, wrangler.jsonc or wrangler.toml in it or in its folders"
     printf '%s\n' "$list" | while IFS="$(printf '\t')" read -r dir wrangler; do
       need_kit "$(app_name "$dir")"
       hash=$(source_hash "$dir" "$KIT" "$wrangler")
@@ -498,7 +500,7 @@ cmd_build() {
       mkdir -p "$dest" || die "cannot make $dest"
       rm -f "$dest/wrangler.json"
       for f in wrangler.jsonc build.json module.so; do place "$from/$f" "$dest/$f"; done
-      if grep -q '"assets"' "$wrangler" 2>/dev/null; then
+      if grep -q '"assets"' "$from/wrangler.jsonc" 2>/dev/null; then
         say "sproutd: note: $(app_name "$dir") has static assets: copy its assets.directory into $dest too (the build does not)"
       fi
       say "sproutd: $(app_name "$dir") -> $dest"

@@ -5,7 +5,7 @@
 //                           [--cpu-ms N] [--wall-ms N] [--rescan-ms N] [--remove-grace-ms N] [--shutdown-delay-ms N] [--experimental] [-w] [-h]
 //   sproutd status | health | list [--verbose | --json] | isolation | logs ID [LINES] | tail ID... | reload | token [--state DIR]
 //
-// TARGET is a wrangler.jsonc (one app), a directory holding one (one app), or a directory of such directories (an apps folder, watched). An app is
+// TARGET is a wrangler.json, wrangler.jsonc or wrangler.toml (one app; a TOML file is read through the JSON copy the build writes beside the module), a directory holding one (one app), or a directory of such directories (an apps folder, watched). An app is
 // compiled ahead of time: its directory holds `module.so` (or `.sproutboat/build/sproutd/module.so`) and the wrangler file, which `sproutboat build` writes
 // beside it with a `build.json`. Read from the file at serve time: routes (`routes` / `workers_dev`), limits, service bindings and `vars`. Secrets come from
 // `.dev.vars` (Wrangler's local secrets file) and `secrets.env` in the app's directory. Binding NAMES (KV, D1, R2, Durable Objects, queues) are compiled into the
@@ -174,7 +174,8 @@ static std::string stamp_of(const std::string& path) {
 }
 
 static std::string find_wrangler(const std::string& dir) {
-  for (const char* n : {"wrangler.jsonc", "wrangler.json"}) if (is_file(dir + "/" + n)) return dir + "/" + n;
+  // Wrangler's order: the first of these wins and the rest are not read (Wrangler's findWranglerConfig).
+  for (const char* n : {"wrangler.json", "wrangler.jsonc", "wrangler.toml"}) if (is_file(dir + "/" + n)) return dir + "/" + n;
   return "";
 }
 static std::string find_module(const std::string& dir) {
@@ -191,8 +192,16 @@ static bool read_app(const std::string& dir, const std::string& wrangler_overrid
   d.module = find_module(dir);
   if (d.module.empty()) { building = true; return false; }
   d.wrangler = wrangler_override.empty() ? find_wrangler(dir) : wrangler_override;
+  // The daemon reads JSON only. A wrangler.toml project is read through the JSON copy of it that `sproutd build` writes beside the module
+  // (the kit parses the TOML, with the same field rules as a JSON file); `d.wrangler` stays the TOML, for messages and for the directory
+  // `assets.directory` is relative to.
+  std::string read_from = d.wrangler;
+  if (d.wrangler.size() > 5 && d.wrangler.compare(d.wrangler.size() - 5, 5, ".toml") == 0) {
+    read_from = dirname_of(d.module) + "/wrangler.jsonc";
+    if (!is_file(read_from)) { problem = d.wrangler + ": a wrangler.toml is served from the JSON copy `sproutd build` writes beside the module, and " + read_from + " is missing: run sproutd build (or sproutd serve) on the project"; return false; }
+  }
   std::string text = "{}";
-  if (!d.wrangler.empty() && !read_file(d.wrangler, text, 1u << 20)) { problem = "cannot read " + d.wrangler; return false; }
+  if (!read_from.empty() && !read_file(read_from, text, 1u << 20)) { problem = "cannot read " + read_from; return false; }
   sproutd::AppConfig c;
   std::string fallback = basename_of(dir);
   sproutd::ReadOptions read_options;
@@ -246,7 +255,7 @@ static bool read_app(const std::string& dir, const std::string& wrangler_overrid
   } else {
     d.notes.push_back("no build.json beside the module: vars and bindings are whatever the module was built with (`sproutboat build` writes one)");
   }
-  d.stamp = stamp_of(d.module) + "|" + stamp_of(d.wrangler) + "|" + stamp_of(dev_path) + "|" + stamp_of(secrets_path) + "|" + stamp_of(info_path);
+  d.stamp = stamp_of(d.module) + "|" + stamp_of(read_from) + "|" + stamp_of(dev_path) + "|" + stamp_of(secrets_path) + "|" + stamp_of(info_path);
   return true;
 }
 
@@ -897,7 +906,7 @@ static void usage() {
   fprintf(stderr,
     "usage: sproutd serve [options] TARGET...   (sproutd serve -h lists every option and every wrangler field)\n"
     "       sproutd status | health | list [--verbose | --json] | isolation | logs ID [LINES] | tail ID... | reload | token [--state DIR]\n"
-    "TARGET: a wrangler.jsonc, a directory with one, or a directory of app directories (watched). Apps are compiled ahead of time (module.so).\n"
+    "TARGET: a wrangler.json, wrangler.jsonc or wrangler.toml, a directory with one, or a directory of app directories (watched). Apps are compiled ahead of time (module.so).\n"
     "Listens on 127.0.0.1:8787 unless -s http=ADDR or --listen says otherwise (a public address needs a proxy in front for HTTPS).\n");
 }
 
@@ -936,7 +945,7 @@ static std::string help_text() {
     "  sproutd serve [options] TARGET...\n"
     "  sproutd status | health | list [--verbose | --json] | isolation | logs ID [LINES] | tail ID... | reload | token [--state DIR]\n"
     "\n"
-    "TARGET is a wrangler.jsonc, a directory holding one, or a directory of such directories (an apps folder, watched).\n"
+    "TARGET is a wrangler.json, wrangler.jsonc or wrangler.toml, a directory holding one, or a directory of such directories (an apps folder, watched).\n"
     "An app is compiled ahead of time: its directory holds module.so (or .sproutboat/build/sproutd/module.so), the wrangler file,\n"
     "and build.json (written by 'sproutd build'). sproutd serve compiles a project first when its source changed. Add .dev.vars or secrets.env for secrets.\n"
     "\n"

@@ -142,6 +142,154 @@ describe("what the kit refuses, with the field it is about", () => {
 
 });
 
+describe("wrangler.toml: the same config as wrangler.jsonc", () => {
+  // The same app written both ways. TOML has no null and writes a list of objects as arrays of tables.
+  const JSONC = `{
+    // the app
+    "name": "demo",
+    "main": "src.js",
+    "compatibility_date": "2026-12-01",
+    "compatibility_flags": ["nodejs_compat"],
+    "workers_dev": false,
+    "routes": ["example.com/*", { "pattern": "api.example.com/*", "zone_name": "example.com" }],
+    "limits": { "cpu_ms": 50 },
+    "vars": { "GREETING": "hello", "COUNT": 3, "FLAG": true, "NESTED": { "a": [1, 2] } },
+    "kv_namespaces": [{ "binding": "KV", "id": "abc" }],
+    "d1_databases": [{ "binding": "DB", "database_name": "d", "database_id": "def" }],
+    "r2_buckets": [{ "binding": "BUCKET", "bucket_name": "b" }],
+    "queues": { "producers": [{ "binding": "Q", "queue": "jobs" }] },
+    "durable_objects": { "bindings": [{ "name": "COUNTERS", "class_name": "Counter" }] },
+    "migrations": [{ "tag": "v1", "new_classes": ["Counter"] }],
+    "services": [{ "binding": "OTHER", "service": "other" }],
+    "triggers": { "crons": ["*/5 * * * *"] },
+    "assets": { "directory": "./public", "binding": "ASSETS" },
+  }`;
+  const TOML = `# the app
+name = "demo"
+main = "src.js"
+compatibility_date = "2026-12-01"
+compatibility_flags = ["nodejs_compat"]
+workers_dev = false
+routes = [ "example.com/*", { pattern = "api.example.com/*", zone_name = "example.com" } ]
+
+[limits]
+cpu_ms = 50
+
+[vars]
+GREETING = "hello"
+COUNT = 3
+FLAG = true
+NESTED = { a = [1, 2] }
+
+[[kv_namespaces]]
+binding = "KV"
+id = "abc"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "d"
+database_id = "def"
+
+[[r2_buckets]]
+binding = "BUCKET"
+bucket_name = "b"
+
+[[queues.producers]]
+binding = "Q"
+queue = "jobs"
+
+[[durable_objects.bindings]]
+name = "COUNTERS"
+class_name = "Counter"
+
+[[migrations]]
+tag = "v1"
+new_classes = ["Counter"]
+
+[[services]]
+binding = "OTHER"
+service = "other"
+
+[triggers]
+crons = ["*/5 * * * *"]
+
+[assets]
+directory = "./public"
+binding = "ASSETS"
+`;
+  const pair = (json: string, toml: string) => {
+    const dir = scratch();
+    write(join(dir, "src.js"), "export default {};\n");
+    write(join(dir, "public/index.html"), "<p>hi</p>");
+    writeFileSync(join(dir, "wrangler.jsonc"), json);
+    writeFileSync(join(dir, "wrangler.toml"), toml);
+    return { dir, jsonc: join(dir, "wrangler.jsonc"), toml: join(dir, "wrangler.toml") };
+  };
+
+  test("a wrangler.toml and a wrangler.jsonc of the same app give the same project", () => {
+    const { jsonc, toml } = pair(JSONC, TOML);
+    const a = readProject(jsonc);
+    const b = readProject(toml);
+    expect(b.config).toEqual(a.config);
+    expect(b.name).toBe(a.name);
+    expect(b.main).toBe(a.main);
+    expect(b.compatibilityDate).toBe(a.compatibilityDate);
+    expect(b.bindings).toEqual(a.bindings);
+    expect(b.baked).toEqual(a.baked);
+    expect(b.env).toEqual(a.env);
+    expect(runtimeBindings(b)).toEqual(runtimeBindings(a));
+  });
+
+  test("what is written out for the daemon is JSON that reads back to the same config", () => {
+    const { toml } = pair(JSONC, TOML);
+    const b = readProject(toml);
+    expect(JSON.parse(stripJsonc(b.text))).toEqual(readProject(pair(JSONC, TOML).jsonc).config);
+  });
+
+  test("the same refusals: an unknown field, a product with no engine, a malformed date", () => {
+    const refusals = (extra: string) => {
+      const { toml } = pair("{}", `name = "demo"\nmain = "src.js"\n${extra}`);
+      return refusal(() => readProject(toml)).refusals;
+    };
+    expect(refusals('kv_namespace = []\n').map((r) => r.field)).toEqual(["kv_namespace"]);
+    expect(refusals('[[workflows]]\nname = "w"\nbinding = "W"\nclass_name = "W"\n').map((r) => r.field)).toEqual(["workflows"]);
+    expect(refusals('compatibility_date = "November"\n').map((r) => r.field)).toEqual(["compatibility_date"]);
+    // The same reasons as the JSON file gets.
+    const { file } = project({ kv_namespace: [{ binding: "KV" }] });
+    expect(refusals('kv_namespace = []\n')[0]!.reason).toBe(refusal(() => readProject(file)).refusals[0]!.reason);
+  });
+
+  test("a missing main and name are refused as in a JSON file; the date floor applies and names the TOML file", () => {
+    const { toml } = pair("{}", 'compatibility_date = "2025-05-01"\n');
+    expect(refusal(() => readProject(toml)).refusals.map((r) => r.field)).toEqual(["name", "main"]);
+    const ok = pair("{}", 'name = "demo"\nmain = "src.js"\ncompatibility_date = "2025-05-01"\n');
+    const notes: string[] = [];
+    expect(applyCompatFloor(readProject(ok.toml), "2026-11-22", (line) => notes.push(line), "wrangler.toml").compatibilityDate).toBe("2026-11-22");
+    expect(notes).toEqual([
+      "wrangler.toml: compat: 2025-05-01 is Cloudflare's date: the build uses 2026-11-22, so handlers get (request, env, ctx) as on Workers",
+    ]);
+  });
+
+  test("malformed TOML is refused with the file and the parser's reason", () => {
+    const { toml } = pair("{}", 'name = "demo"\nmain = \n');
+    const error = refusal(() => readProject(toml));
+    expect(error.refusals[0]!.field).toBe("wrangler");
+    expect(error.refusals[0]!.reason).toStartWith(`${toml} is not valid TOML: `);
+    expect(error.refusals[0]!.reason).toContain("Missing value");
+    for (const bad of ["[vars\nA = 1\n", 'name = "a"\nname = "b"\n', 'name = "unterminated\n']) {
+      const e = refusal(() => readProject(pair("{}", bad).toml));
+      expect(e.refusals[0]!.reason).toContain("is not valid TOML");
+    }
+  });
+
+  test("a TOML date value is refused where JSON could not hold it, with the key", () => {
+    const { toml } = pair("{}", 'name = "demo"\nmain = "src.js"\ncompatibility_date = 2026-12-01\n');
+    const error = refusal(() => readProject(toml));
+    expect(error.refusals[0]!.reason).toContain("`compatibility_date` is a TOML date or time value");
+    expect(error.refusals[0]!.reason).toContain('compatibility_date = "2024-05-01"');
+  });
+});
+
 describe("the module's bindings, as sproutd serve reads them", () => {
   test("string vars are read at serve time, everything else is baked; each binding keeps its name", () => {
     const { file } = project({

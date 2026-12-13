@@ -298,6 +298,29 @@ try {
   await s.stop().catch(() => 0);
 }
 
+// ---- 7b. a wrangler.toml project: the daemon reads the JSON copy `sproutd build` writes beside the module ----
+{
+  const tomlRoot = join(scratch, "apps-toml");
+  // The build's layout for a project: the module and the JSON copy in .sproutboat/build/sproutd, the user's own file in the project.
+  const tomlApp = (folder: string, text: string, sourceFiles: Record<string, string>, copy?: string) => {
+    const dir = join(tomlRoot, folder);
+    mkdirSync(join(dir, ".sproutboat/build/sproutd"), { recursive: true });
+    writeFileSync(join(dir, ".sproutboat/build/sproutd/module.so"), text + "\n");
+    if (copy !== undefined) writeFileSync(join(dir, ".sproutboat/build/sproutd/wrangler.jsonc"), copy);
+    for (const [file, body] of Object.entries(sourceFiles)) writeFileSync(join(dir, file), body);
+  };
+  tomlApp("only", "only toml", { "wrangler.toml": 'name = "only"\nroutes = ["only.test/*"]\nworkers_dev = false\n' }, `{"name":"only","routes":["only.test/*"],"workers_dev":false}`);
+  // Wrangler's order: wrangler.jsonc wins over wrangler.toml, and the JSON copy is not what the daemon reads then.
+  tomlApp("both", "both jsonc", { "wrangler.toml": 'name = "both"\nroutes = ["toml.test/*"]\nworkers_dev = false\n', "wrangler.jsonc": `{"name":"both","routes":["jsonc.test/*"],"workers_dev":false}` }, `{"name":"both","routes":["toml.test/*"],"workers_dev":false}`);
+  tomlApp("nocopy", "nocopy", { "wrangler.toml": 'name = "nocopy"\nroutes = ["nocopy.test/*"]\n' });
+  const t = await serve([], tomlRoot);
+  try {
+    check("a wrangler.toml app is served with the routes of its JSON copy", (await get(t.port, "only.test", "/")).body === "only toml" && (await get(t.port, "only.localhost", "/")).status === 404, t.stderr().slice(0, 400));
+    check("with a wrangler.jsonc beside it, the wrangler.jsonc is the config, not the wrangler.toml", (await get(t.port, "jsonc.test", "/")).body === "both jsonc" && (await get(t.port, "toml.test", "/")).status === 404, t.stderr().slice(0, 400));
+    check("a wrangler.toml with no JSON copy is held, and the message says to run sproutd build", t.stderr().includes("nocopy/wrangler.toml: a wrangler.toml is served from the JSON copy") && (await get(t.port, "nocopy.test", "/")).status === 404, t.stderr().slice(0, 600));
+  } finally { await t.stop(); }
+}
+
 // ---- 8. --listen widens; the pin refuses the open provider ----
 {
   const wide = join(scratch, "apps-wide");
