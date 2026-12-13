@@ -833,7 +833,8 @@ test("two projects: one restarts while the other still builds and swaps in", asy
   const l = layout();
   const a = project(join(l.dir, "apps"), "a", srcOf("a1"));
   const b = project(join(l.dir, "apps"), "b", srcOf("b1"));
-  const s = session(l, ["./apps"], { SPROUTD_WATCH: "poll" });
+  // Two at once is what the test is about: the default depends on the host's memory, so it is set.
+  const s = session(l, ["./apps"], { SPROUTD_WATCH: "poll", SPROUTD_WATCH_JOBS: "2" });
   await s.up();
   setDelay(l, 6, "a");
   const seen = new Set<string>();
@@ -989,3 +990,85 @@ test("with a real inotifywait, a save is built", async () => {
   await waitFor("the rebuild", () => readModule(p) === moduleOf("v2"), 5_000);
   await s.stop();
 }, 60_000);
+
+// ---------------------------------------------------------------------------------------------------------------------
+// serve --watch: how many projects compile at once. SPROUTD_MEMINFO, SPROUTD_CGROUP_ROOT and SPROUTD_PROC_CGROUP (undocumented)
+// stand in for /proc/meminfo, /sys/fs/cgroup and /proc/self/cgroup, so the host's own memory never decides a test.
+// ---------------------------------------------------------------------------------------------------------------------
+
+const GIB = 1024 * 1024 * 1024;
+const meminfo = (l: ReturnType<typeof layout>, availGiB: number) => {
+  const f = join(l.dir, `meminfo-${availGiB}`);
+  writeFileSync(f, `MemTotal:       16000000 kB\nMemFree:          100000 kB\nMemAvailable:   ${availGiB * 1024 * 1024} kB\nBuffers:           10000 kB\n`);
+  return f;
+};
+/** A cgroup v2 tree whose current cgroup (/work/app) says `own` and whose parent (/work) says `parent`; "max" is no limit. */
+const cgroupV2 = (l: ReturnType<typeof layout>, own: string, parent = "max") => {
+  const root = join(l.dir, "cgroup");
+  mkdirSync(join(root, "work/app"), { recursive: true });
+  writeFileSync(join(root, "work/app/memory.max"), `${own}\n`);
+  writeFileSync(join(root, "work/memory.max"), `${parent}\n`);
+  const proc = join(l.dir, "proc-cgroup");
+  writeFileSync(proc, "0::/work/app\n");
+  return { SPROUTD_CGROUP_ROOT: root, SPROUTD_PROC_CGROUP: proc };
+};
+
+/** The line the watch loop prints for the default, from a --watch --verbose session started in this environment. */
+async function watchJobs(env: Record<string, string>) {
+  const l = layout();
+  project(l.dir, "visits", srcOf("v1"));
+  const s = session(l, ["./visits"], { SPROUTD_WATCH: "poll", ...env });
+  await s.up();
+  await waitFor("the jobs line", () => /compiling up to \d+ projects at once/.test(s.err()));
+  await s.stop();
+  return s.err().match(/compiling up to (\d+) projects at once/)![1];
+}
+const NO_CGROUP = { SPROUTD_CGROUP_ROOT: "/nonexistent-cgroup", SPROUTD_PROC_CGROUP: "/nonexistent-proc-cgroup" };
+
+test("--watch compiles two projects at once when MemAvailable is big and the cgroup is unlimited", async () => {
+  const l = layout();
+  expect(await watchJobs({ SPROUTD_MEMINFO: meminfo(l, 8), ...cgroupV2(l, "max") })).toBe("2");
+}, 30_000);
+
+test("--watch compiles one project at a time when MemAvailable is small", async () => {
+  const l = layout();
+  expect(await watchJobs({ SPROUTD_MEMINFO: meminfo(l, 2), ...cgroupV2(l, "max") })).toBe("1");
+}, 30_000);
+
+test("--watch compiles one project at a time when the cgroup limit is small, its own or a parent's, though MemAvailable is big", async () => {
+  const l = layout();
+  expect(await watchJobs({ SPROUTD_MEMINFO: meminfo(l, 8), ...cgroupV2(l, String(1 * GIB)) })).toBe("1");
+  expect(await watchJobs({ SPROUTD_MEMINFO: meminfo(l, 8), ...cgroupV2(l, "max", String(1 * GIB)) })).toBe("1");
+  // A limit with room for two compiles does not lower it.
+  expect(await watchJobs({ SPROUTD_MEMINFO: meminfo(l, 8), ...cgroupV2(l, String(4 * GIB)) })).toBe("2");
+}, 60_000);
+
+test("--watch reads a cgroup v1 limit when there is no v2 one", async () => {
+  const l = layout();
+  const root = join(l.dir, "cgroup1");
+  mkdirSync(join(root, "memory/work"), { recursive: true });
+  writeFileSync(join(root, "memory/work/memory.limit_in_bytes"), `${1 * GIB}\n`);
+  const proc = join(l.dir, "proc-cgroup1");
+  writeFileSync(proc, "12:cpu,cpuacct:/work\n4:memory:/work\n");
+  expect(await watchJobs({ SPROUTD_MEMINFO: meminfo(l, 8), SPROUTD_CGROUP_ROOT: root, SPROUTD_PROC_CGROUP: proc })).toBe("1");
+  // v1's "no limit" is a huge number.
+  writeFileSync(join(root, "memory/work/memory.limit_in_bytes"), "9223372036854771712\n");
+  expect(await watchJobs({ SPROUTD_MEMINFO: meminfo(l, 8), SPROUTD_CGROUP_ROOT: root, SPROUTD_PROC_CGROUP: proc })).toBe("2");
+}, 60_000);
+
+test("--watch compiles one project at a time when neither meminfo nor a cgroup can be read", async () => {
+  expect(await watchJobs({ SPROUTD_MEMINFO: "/nonexistent-meminfo", ...NO_CGROUP })).toBe("1");
+  // An unlimited cgroup alone is no number either.
+  const l = layout();
+  expect(await watchJobs({ SPROUTD_MEMINFO: "/nonexistent-meminfo", ...cgroupV2(l, "max") })).toBe("1");
+}, 60_000);
+
+test("SPROUTD_WATCH_JOBS wins over the memory the host has; a bad value falls back to the default", async () => {
+  const l = layout();
+  const small = { SPROUTD_MEMINFO: meminfo(l, 1), ...NO_CGROUP };
+  const big = { SPROUTD_MEMINFO: meminfo(l, 8), ...cgroupV2(l, "max") };
+  expect(await watchJobs({ ...small, SPROUTD_WATCH_JOBS: "3" })).toBe("3");
+  expect(await watchJobs({ ...big, SPROUTD_WATCH_JOBS: "1" })).toBe("1");
+  expect(await watchJobs({ ...small, SPROUTD_WATCH_JOBS: "many" })).toBe("1");
+  expect(await watchJobs({ ...big, SPROUTD_WATCH_JOBS: "0" })).toBe("2");
+}, 90_000);

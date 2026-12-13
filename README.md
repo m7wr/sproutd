@@ -116,6 +116,8 @@ when `inotifywait` (the `inotify-tools` package, Linux; optional) is installed, 
 not or when `SPROUTD_WATCH=poll` is set (network folders send no change events). Folders reached through symlinks are
 not watched by `inotifywait`; a slower poll still picks them up.
 
+Projects compile one at a time, or two at once when the host has about 2.5 GiB of memory to spare: the lower of `MemAvailable` and the cgroup memory limit, read from `/proc` and `/sys/fs/cgroup` on Linux. Two compiles at once peak at about 2 GiB, which a 1-2 GiB VPS cannot give. When neither can be read (macOS), it is one. `SPROUTD_WATCH_JOBS=N` sets it, and `--verbose` prints the number chosen.
+
 A compile error prints the kit's reason (with the file and line when the compiler gives one)
 and a link to [COMPATIBILITY.md](COMPATIBILITY.md), and exits non-zero.
 
