@@ -8,7 +8,7 @@
  * SPROUTD_VERBOSE=1) brings back the "compiling" line, "is up to date" and the kit's notes. build prints them always.
  */
 import { afterAll, expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -23,7 +23,21 @@ const fs = require("fs"), path = require("path");
 const dir = path.dirname(w);
 // The module is the source, plus a linked-in file when there is one (src/extra.js, which may be a symlink out of the project).
 const extra = path.join(dir, "src/extra.js");
-const src = fs.readFileSync(path.join(dir, "src/index.js"), "utf8") + (fs.existsSync(extra) ? fs.readFileSync(extra, "utf8") : "");
+let src = fs.readFileSync(path.join(dir, "src/index.js"), "utf8") + (fs.existsSync(extra) ? fs.readFileSync(extra, "utf8") : "");
+// A bundler too: every import "REL"; line of src/index.js (REL from src/) is read into the module, and a file outside the project
+// is an input, listed in the inputs file as the kit writes it. A file that is not there is a bundle refusal.
+const outside = [];
+for (const m of src.matchAll(/^import "([^"]+)";/gm)) {
+  const file = path.resolve(dir, "src", m[1]);
+  if (!fs.existsSync(file)) {
+    console.error(JSON.stringify({ reason: "the app did not bundle: Could not resolve: " + m[1], field: "main" }));
+    process.exit(2);
+  }
+  src += fs.readFileSync(file, "utf8");
+  const real = fs.realpathSync(file);
+  if (!real.startsWith(fs.realpathSync(dir) + path.sep)) outside.push(real);
+}
+const inputs = [...new Set(outside)].sort().map((p) => require("crypto").createHash("sha256").update(fs.readFileSync(p)).digest("hex") + "  " + p + "\\n").join("");
 fs.appendFileSync(process.env.KIT_LOG + ".env", (process.env.SPROUTD_LINK_OPT ?? "-") + "\\n");
 fs.appendFileSync(process.env.KIT_LOG, w + "\\n");
 // A controllable compile: it logs its pid and the source it read, then waits as long as KIT_LOG.delay[.NAME] says (seconds).
@@ -41,6 +55,7 @@ fs.mkdirSync(o, { recursive: true });
 fs.writeFileSync(o + "/module.so", "module of " + src);
 fs.writeFileSync(o + "/build.json", JSON.stringify({ wrangler: path.basename(w) }));
 fs.copyFileSync(w, o + "/wrangler.jsonc");
+fs.writeFileSync(o + "/inputs", inputs);
 fs.appendFileSync(process.env.KIT_LOG + ".finished", name + " " + src + "\\n");
 console.error("compatibility_date: not set: using 2026-11-22");
 console.log("{}");
@@ -261,7 +276,7 @@ test("--use-system-bun (or SPROUTD_USE_SYSTEM_BUN=1): the bun on PATH, refused b
   const r = run(none, ["build", "./visits", "--use-system-bun"]);
   expect(r.code).toBe(1);
   expect(r.err).toContain("bun is not on PATH");
-});
+}, 30_000); // nine runs of the front command: about 4 s alone, more than bun's default 5 s on a busy machine
 
 test("prebuilt apps (module.so, as the kit writes them) are served as they are, with no bun and no kit", () => {
   const l = layout(false);
@@ -1072,3 +1087,154 @@ test("SPROUTD_WATCH_JOBS wins over the memory the host has; a bad value falls ba
   expect(await watchJobs({ ...small, SPROUTD_WATCH_JOBS: "many" })).toBe("1");
   expect(await watchJobs({ ...big, SPROUTD_WATCH_JOBS: "0" })).toBe("2");
 }, 90_000);
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Files an app imports from outside its folder (a monorepo's ../shared): the kit lists them in `inputs`, and the hash, the
+// build cache and --watch cover them.
+// ---------------------------------------------------------------------------------------------------------------------
+
+/** mono/shared/util.js and mono/other.js (nothing imports it) beside two apps that import ../shared. Sources have no newline: the stub puts them on one log line. */
+function monorepo(l: ReturnType<typeof layout>) {
+  mkdirSync(join(l.dir, "mono/shared"), { recursive: true });
+  writeFileSync(join(l.dir, "mono/shared/util.js"), "// shared one");
+  writeFileSync(join(l.dir, "mono/other.js"), "// other one");
+  const imp = (v: string) => `import "../../../shared/util.js"; // ${v}`;
+  return {
+    shared: join(l.dir, "mono/shared/util.js"),
+    other: join(l.dir, "mono/other.js"),
+    a: project(join(l.dir, "mono/apps"), "a", imp("a")),
+    b: project(join(l.dir, "mono/apps"), "b", imp("b")),
+  };
+}
+const bothCompiled = (err: string) => err.includes("compiled a in") && err.includes("compiled b in");
+
+test("an edit to a file two apps import from ../shared rebuilds both; an unrelated outside file rebuilds neither", () => {
+  const l = layout();
+  const m = monorepo(l);
+  expect(bothCompiled(run(l, ["serve", "./mono/apps"]).err)).toBe(true);
+  // The list is kept with the build, as the kit wrote it: the real path of the one outside file.
+  const kept = readFileSync(join(m.a, ".sproutboat/build/sproutd/inputs"), "utf8");
+  expect(kept).toMatch(new RegExp(`^[0-9a-f]{64}  ${realpathSync(m.shared)}\\n$`));
+  expect(readFileSync(join(m.a, ".sproutboat/build/sproutd/module.so"), "utf8")).toContain("// shared one");
+  // Unchanged: the hash that includes the list is the hash the build was stored under (no compile on the second run).
+  expect(run(l, ["serve", "./mono/apps"]).err).toBe("");
+  expect(compiles(l)).toBe(2);
+  // A file nothing imports: neither app is stale.
+  writeFileSync(m.other, "// other two");
+  expect(run(l, ["serve", "./mono/apps"]).err).toBe("");
+  expect(compiles(l)).toBe(2);
+  // The shared file: both apps are, in serve ...
+  writeFileSync(m.shared, "// shared two");
+  expect(bothCompiled(run(l, ["serve", "./mono/apps"]).err)).toBe(true);
+  expect(readFileSync(join(m.b, ".sproutboat/build/sproutd/module.so"), "utf8")).toContain("// shared two");
+  expect(compiles(l)).toBe(4);
+  // ... and in build: an up-to-date app says so, a stale one compiles.
+  expect(run(l, ["build", "./mono/apps/a"]).err).toContain("sproutd: a is up to date");
+  writeFileSync(m.shared, "// shared three");
+  const built = run(l, ["build", "./mono/apps/a"]);
+  expect(built.err).toContain("sproutd: compiled a in");
+  expect(readFileSync(join(m.a, ".sproutboat/build/sproutd/module.so"), "utf8")).toContain("// shared three");
+});
+
+test("a deleted shared file is a change, not an error in the hash: the compile says what is missing, and dropping the import builds", () => {
+  const l = layout();
+  const m = monorepo(l);
+  expect(bothCompiled(run(l, ["serve", "./mono/apps"]).err)).toBe(true);
+  rmSync(m.shared);
+  const gone = run(l, ["serve", "./mono/apps"]);
+  expect(gone.code).toBe(1);
+  expect(gone.err).toContain("sproutd: a did not compile:");
+  expect(gone.err).toContain("Could not resolve: ../../../shared/util.js");
+  expect(gone.err).not.toMatch(/No such file|cannot open/);
+  // The app that no longer imports it builds; its list is gone with the import.
+  writeFileSync(join(m.a, "src/index.js"), "// a without the import");
+  const fixed = run(l, ["serve", "./mono/apps/a"]);
+  expect(fixed.code).toBe(0);
+  expect(fixed.err).toMatch(COMPILED("a"));
+  expect(existsSync(join(m.a, ".sproutboat/build/sproutd/inputs"))).toBe(false);
+  expect(run(l, ["serve", "./mono/apps/a"]).err).toBe("");
+  // The file comes back with other content: the app that imports it builds again.
+  writeFileSync(m.shared, "// shared back");
+  const back = run(l, ["serve", "./mono/apps/b"]);
+  expect(back.code).toBe(0);
+  expect(back.err).toMatch(COMPILED("b"));
+});
+
+test("a new import of an outside file is seen through the importing file, and the new file is then part of the hash", () => {
+  const l = layout();
+  const m = monorepo(l);
+  writeFileSync(join(m.a, "src/index.js"), "// a, no import");
+  expect(run(l, ["serve", "./mono/apps/a"]).err).toMatch(COMPILED("a"));
+  expect(existsSync(join(m.a, ".sproutboat/build/sproutd/inputs"))).toBe(false);
+  writeFileSync(join(m.a, "src/index.js"), 'import "../../../shared/util.js"; // a');
+  expect(run(l, ["serve", "./mono/apps/a"]).err).toMatch(COMPILED("a"));
+  expect(readFileSync(join(m.a, ".sproutboat/build/sproutd/inputs"), "utf8")).toContain(realpathSync(m.shared));
+  writeFileSync(m.shared, "// shared two");
+  expect(run(l, ["serve", "./mono/apps/a"]).err).toMatch(COMPILED("a"));
+});
+
+test("the build cache holds an app's outside files too: a build is reused only while they are the ones it read", () => {
+  const l = layout();
+  const m = monorepo(l);
+  expect(run(l, ["serve", "./mono/apps/a"]).err).toMatch(COMPILED("a"));
+  // The project's own build is gone, the shared file is as it was: the cache entry serves.
+  rmSync(join(m.a, ".sproutboat"), { recursive: true });
+  expect(run(l, ["serve", "./mono/apps/a"]).err).toBe("");
+  expect(compiles(l)).toBe(1);
+  expect(readFileSync(join(m.a, ".sproutboat/build/sproutd/module.so"), "utf8")).toContain("// shared one");
+  expect(existsSync(join(m.a, ".sproutboat/build/sproutd/inputs"))).toBe(true);
+  // The shared file changed (a second checkout with other shared code, say): the entry is stale and compiles again.
+  rmSync(join(m.a, ".sproutboat"), { recursive: true });
+  writeFileSync(m.shared, "// shared two");
+  expect(run(l, ["serve", "./mono/apps/a"]).err).toMatch(COMPILED("a"));
+  expect(readFileSync(join(m.a, ".sproutboat/build/sproutd/module.so"), "utf8")).toContain("// shared two");
+  // build --out takes the same rule.
+  expect(run(l, ["build", "./mono/apps/b", "--out", "./release/b"]).err).toContain("sproutd: compiling b ...");
+  writeFileSync(m.shared, "// shared three");
+  expect(run(l, ["build", "./mono/apps/b", "--out", "./release/b"]).err).toContain("sproutd: compiling b ...");
+  expect(readFileSync(join(l.dir, "release/b/module.so"), "utf8")).toContain("// shared three");
+});
+
+test("--watch rebuilds both apps when the shared file they import changes, and neither when an unrelated outside file does", async () => {
+  const l = layout();
+  const m = monorepo(l);
+  const s = session(l, ["./mono/apps"], { SPROUTD_WATCH: "poll", SPROUTD_WATCH_JOBS: "2" });
+  await s.up();
+  expect(readModule(m.a)).toContain("// shared one");
+  const n = starts(l).length;
+  writeFileSync(m.other, "// other two");
+  await sleep(2500);
+  expect(starts(l)).toHaveLength(n);
+  writeFileSync(m.shared, "// shared two");
+  await waitFor("both rebuilds", () => readModule(m.a).includes("// shared two") && readModule(m.b).includes("// shared two"), 15_000);
+  expect(starts(l)).toHaveLength(n + 2);
+  // The new build's list is the hash's: the loop does not build the same source again.
+  await sleep(2500);
+  expect(starts(l)).toHaveLength(n + 2);
+  await s.stop();
+  expect(lingering(l)).toEqual([]);
+}, 60_000);
+
+test("with inotifywait the directories of the outside files are watched too, and an event there rebuilds", async () => {
+  const l = layout();
+  stubInotify(l);
+  const m = monorepo(l);
+  // Events only: the safety poll is an hour away.
+  const s = session(l, ["./mono/apps"], { SPROUTD_WATCH_POLL_S: "3600", SPROUTD_WATCH_JOBS: "2" });
+  await s.up();
+  await waitFor("the second inotifywait", () => existsSync(l.log + ".inotify") && readFileSync(l.log + ".inotify", "utf8").trim().split("\n").length >= 2, 10_000);
+  const lines = readFileSync(l.log + ".inotify", "utf8").trim().split("\n");
+  const outside = lines.find((line) => line.endsWith(` ${realpathSync(join(l.dir, "mono/shared"))}`))!;
+  expect(outside).toBeDefined();
+  expect(outside).not.toContain(" -r "); // a directory, one deep
+  const [pid] = outside.split(" ");
+  await sleep(1000);
+  const n = starts(l).length;
+  writeFileSync(m.shared, "// shared two");
+  expect(starts(l)).toHaveLength(n); // no event, no poll: nothing yet
+  writeFileSync(l.log + ".trigger", "");
+  await waitFor("both rebuilds", () => readModule(m.a).includes("// shared two") && readModule(m.b).includes("// shared two"), 15_000);
+  await s.stop();
+  expect(alive(Number(pid))).toBe(false);
+  expect(lingering(l)).toEqual([]);
+}, 60_000);

@@ -5,7 +5,8 @@
  *
  *   compile --wrangler <file> --out <dir> [--cache <dir>]
  *
- * Writes `module.so`, `wrangler.jsonc` and `build.json` to `--out`, exactly as
+ * Writes `module.so`, `wrangler.jsonc`, `build.json` and `inputs` (the files the bundle read from outside the project: see
+ * `outsideInputs`) to `--out`, exactly as
  * `sproutboat build --target sproutd --out` writes them (module first-class, the
  * wrangler file as given, build.json the schema `src/sproutd-wrangler.h`
  * `read_build_info` reads). Nothing else: the `assets.directory` files stay in

@@ -98,7 +98,7 @@ curl http://visits.localhost:8787/    # Visit 2
 `sproutd serve` takes a project (its directory or its `wrangler.json`, `wrangler.jsonc` or
 `wrangler.toml`), a folder of projects, or apps compiled already. It compiles each project
 whose source changed into `PROJECT/.sproutboat/build/sproutd/` (builds are also kept by
-source hash in `~/.cache/sproutd/apps/`, so a restart with unchanged source starts at once),
+source hash in `~/.cache/sproutd/apps/`, so a restart with unchanged source starts at once; files the app imports from outside its folder, such as a monorepo's `../shared`, count as source),
 then serves. It listens on `127.0.0.1:8787` by default. State (KV, D1, R2, Durable Objects)
 lives in `PROJECT/.wrangler/state/sproutd/`, and secrets come from `.dev.vars` and
 `secrets.env` beside the wrangler file.

@@ -13,10 +13,10 @@
 #   sproutd --version (or -V)        the release version
 #   sproutd status | list | logs | tail | ...   the daemon's own commands, unchanged
 #
-# A compiled project keeps its build in PROJECT/.sproutboat/build/sproutd/ (module.so, build.json and source.sha256, the
-# hash of the source it was compiled from), where the daemon looks for it and watches it. Builds are also kept by that
+# A compiled project keeps its build in PROJECT/.sproutboat/build/sproutd/ (module.so, build.json, source.sha256, the
+# hash of the source it was compiled from, and inputs when the app imports files from outside its folder), where the daemon looks for it and watches it. Builds are also kept by that
 # hash in ${XDG_CACHE_HOME:-~/.cache}/sproutd/apps/, so a start with unchanged source compiles nothing. The hash covers the
-# kit, the wrangler file, every file of the project (see source_hash) and what else shapes the module: SPROUTD_LINK_OPT,
+# kit, the wrangler file, every file of the project, every file it imports from outside its folder (see source_hash) and what else shapes the module: SPROUTD_LINK_OPT,
 # SPROUTD_TARGET, SPROUTD_LINK_SPLIT_KB, and the Bun when it is not sproutd's own.
 #
 # SPROUTD_LINK_OPT=release|dev: how the app module is linked. release (the default) is -O3. dev is -O0 without UBSan:
@@ -151,10 +151,11 @@ combined_hash() {
 # The hash of a project's source, outside files included: the project walk (project_hash) and the contents of every file the
 # project's last build read from outside it (its `inputs` file). The first build has no list yet, so it is the project alone;
 # after a build the list is there, and an edit to, a deletion of, or a change to the importing file that adds a new outside
-# import (that file is in the walk, or in the list) changes the hash.
+# import (that file is in the walk, or in the list) changes the hash. Sets phash (the project hash, the cache entry's name)
+# and hash (this one, what source.sha256 holds); returns 1 when the project cannot be hashed.
 source_hash() {
-  dir=$1 kit=$2 wrangler=$3
-  combined_hash "$(project_hash "$dir" "$kit" "$wrangler")" "$(inputs_lines "$dir/.sproutboat/build/sproutd/inputs")"
+  phash=$(project_hash "$1" "$2" "$3" 2>/dev/null) || return 1
+  hash=$(combined_hash "$phash" "$(inputs_lines "$1/.sproutboat/build/sproutd/inputs")")
 }
 
 # The Bun a compile runs on. By default sproutd's own, which the installer puts in <version>/bun/bun (never on PATH).
@@ -316,8 +317,7 @@ ensure_built() {
   dir=$1 wrangler=${2:-$(wrangler_of "$1")}
   bout=$dir/.sproutboat/build/sproutd
   need_kit "$(app_name "$dir")"
-  phash=$(project_hash "$dir" "$KIT" "$wrangler")
-  hash=$(combined_hash "$phash" "$(inputs_lines "$bout/inputs")")
+  source_hash "$dir" "$KIT" "$wrangler" || die "cannot hash $dir"
   if [ -f "$bout/module.so" ] && [ -f "$bout/source.sha256" ] && [ "$(cat "$bout/source.sha256")" = "$hash" ]; then
     vsay "sproutd: $(app_name "$dir") is up to date"
     return 0
@@ -534,13 +534,15 @@ watch_cleanup() {
     stop_job "${f%.pid}"
   done
   if [ -n "$evpid" ]; then stop_tree "$evpid"; fi
+  if [ -n "$ev2pid" ]; then stop_tree "$ev2pid"; fi
   rm -rf "$state"
 }
 
 # Wake the loop with inotifywait (inotify-tools, Linux) when it is installed: one process watches every target, minus what
 # the hash skips, and appends a line to EVENTS_LOG for each change. An event only wakes the loop; the hash decides.
-# Directories reached through symlinks are not watched (the hash follows them), so a slow poll runs as well.
-EVENTS=0 evpid=
+# Directories reached through symlinks are not watched (the hash follows them), so a slow poll runs as well. The files a
+# project imports from outside its folder are watched by directory too (events_outside).
+EVENTS=0 evpid='' ev2pid='' evdirs=''
 EVENTS_SKIP='(^|/)(\.git|node_modules|\.sproutboat|\.wrangler|\.sproutd)(/|$)'
 events_start() {
   [ "${SPROUTD_WATCH:-}" = poll ] && return 0
@@ -561,6 +563,41 @@ events_start() {
     : > "$state/ev.dead" ) &
   evpid=$!
   EVENTS=1
+}
+
+# The directories of the files each project's last build read from outside it (its `inputs` file: a monorepo's ../shared), watched
+# beside the targets by a second inotifywait, one directory deep, which is restarted when that set changes (a build that
+# imports a new outside file). PROJECTS is the loop's list of "DIR<TAB>WRANGLER". If this inotifywait cannot start or stops, the slow
+# poll (POLL_S) still sees the change.
+events_outside() {
+  [ "$EVENTS" = 1 ] || return 0
+  eo_dirs=$(
+    printf '%s' "$1" | while IFS="$(printf '\t')" read -r eo_d _; do
+      [ -n "$eo_d" ] || continue
+      eo_f=$eo_d/.sproutboat/build/sproutd/inputs
+      [ -s "$eo_f" ] || continue
+      while IFS= read -r eo_l; do
+        eo_p=${eo_l#*  } eo_q=${eo_p%/*}
+        printf '%s\n' "${eo_q:-/}"
+      done < "$eo_f"
+    done | LC_ALL=C sort -u
+  )
+  [ "$eo_dirs" = "$evdirs" ] && return 0
+  evdirs=$eo_dirs
+  if [ -n "$ev2pid" ]; then stop_tree "$ev2pid"; ev2pid=; fi
+  [ -n "$evdirs" ] || return 0
+  set --
+  IFS=$nl
+  for eo_q in $evdirs; do
+    IFS=$IFS_SAVE
+    if [ -d "$eo_q" ]; then set -- "$@" "$eo_q"; fi
+    IFS=$nl
+  done
+  IFS=$IFS_SAVE
+  [ $# -gt 0 ] || return 0
+  inotifywait -m -q -e close_write -e create -e delete -e moved_to -e moved_from --exclude "$EVENTS_SKIP" --format x "$@" \
+    >> "$state/ev.log" 2>/dev/null &
+  ev2pid=$!
 }
 
 # True, once, when inotifywait has stopped (a watch limit, say): from then on the loop polls.
@@ -607,7 +644,7 @@ wake_wait() {
 watch_step() {
   dir=$1 wrangler=$2
   key=$state/$(printf '%s' "$dir" | sha_in)
-  hash=$(source_hash "$dir" "$KIT" "$wrangler" 2>/dev/null) || return 0
+  source_hash "$dir" "$KIT" "$wrangler" || return 0
   name=$(app_name "$dir")
   if [ -f "$key.pid" ]; then
     jhash=$(cat "$key.hash" 2>/dev/null) || jhash=
@@ -620,7 +657,7 @@ watch_step() {
       if [ "$code" = 0 ] && [ -n "$from" ]; then
         if [ "$hash" != "$jhash" ]; then
           vsay "sproutd: $name changed again while it compiled; that build is dropped"
-        elif ( install_build "$dir" "$wrangler" "$hash" "$from" ); then
+        elif ( install_build "$dir" "$wrangler" "$phash" "$from" ); then
           vsay "sproutd: $name rebuilt; the daemon swaps it in"
         else
           say "sproutd: $name still serves its last build"
@@ -650,7 +687,7 @@ watch_step() {
   rm -f "$key.done" "$key.done.tmp" "$key.from"
   (
     set +e
-    from=$(compile_to_cache "$dir" "$wrangler" "$hash")
+    from=$(compile_to_cache "$dir" "$wrangler" "$phash")
     code=$?
     printf '%s\n' "$from" > "$key.from"
     printf '%s\n' "$code" > "$key.done.tmp" && mv -f "$key.done.tmp" "$key.done"
@@ -760,6 +797,7 @@ watch_loop() {
     done <<EOF
 $projects
 EOF
+    events_outside "$projects"
     wake_wait || break
   done
 }

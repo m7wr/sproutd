@@ -7,7 +7,7 @@
 // kit's decisions and refusals against a fake kit and a wrangler file.
 import { describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PORFFOR_PACKAGES_COMMIT } from "../build/deps";
@@ -22,11 +22,14 @@ import {
   applyCompatFloor,
   lastJson,
   linkEnv,
+  inputsText,
   normaliseImports,
+  outsideInputs,
   readProject,
   runtimeBindings,
   stripJsonc,
   walkAssets,
+  writeLayout,
 } from "../kit/compile";
 
 const scratch = () => mkdtempSync(join(tmpdir(), "sproutd-kit-test-"));
@@ -417,7 +420,16 @@ describe("the runtime pipeline the kit compiles with", () => {
     const bundle = await bundleApp(p, bundler as never, dir);
     expect(calls[0]).toEqual([p.main, dir, { compatibilityDate: "2026-11-17" }]);
     // The runtime's wrapper hoists imports by line: the bundle comes back one import per line.
-    expect(bundle).toBe('// banner\nimport {a}from"cloudflare:workers";\nimport "node:fs";\nconst z=1;');
+    expect(bundle.code).toBe('// banner\nimport {a}from"cloudflare:workers";\nimport "node:fs";\nconst z=1;');
+    // A bundler that does not report its inputs (an older one) reports none.
+    expect(bundle.inputs).toEqual([]);
+  });
+
+  test("the files the bundler read are passed on", async () => {
+    const { file } = project({});
+    const p = readProject(file);
+    const bundler = async () => ({ code: "const z=1;", inputs: ["/a/b.js", "/a/c.js"] });
+    expect((await bundleApp(p, bundler as never, "x")).inputs).toEqual(["/a/b.js", "/a/c.js"]);
   });
 
   test("a bundle the CLI refuses is a refusal with the reason", async () => {
@@ -691,5 +703,103 @@ describe("the compile's exit codes", () => {
     const result = run(runnableKit(), ["--wrangler"]);
     expect(result.code).toBe(2);
     expect(result.objects[0]).toMatchObject({ field: "arguments" });
+  });
+});
+
+describe("the files a build read from outside the project", () => {
+  /** root/shared, root/app (the project, with node_modules and a lockfile), root/node_modules (a workspace's hoisted install). */
+  function monorepo() {
+    const root = realpathSync(scratch());
+    const files = {
+      "shared/util.js": "export const u = 1;",
+      "shared/node_modules/inner/index.js": "export const i = 1;",
+      "app/src/index.js": "import x",
+      "app/src/local.js": "export const l = 1;",
+      "app/node_modules/dep/index.js": "export const d = 1;",
+      "app/bun.lock": "{}",
+      "app/.wrangler/tmp/gen.js": "export const g = 1;",
+      "node_modules/hoisted/index.js": "export const h = 1;",
+      "pnpm-lock.yaml": "lockfileVersion: 9",
+    } satisfies Record<string, string>;
+    for (const [name, body] of Object.entries(files)) write(join(root, name), body);
+    return { root, app: join(root, "app") };
+  }
+
+  test("files outside the project are listed; the project's own files, and its node_modules (its lockfile stands for them), are not", () => {
+    const { root, app } = monorepo();
+    try {
+      const inputs = [
+        join(app, "src/index.js"),
+        join(app, "src/local.js"),
+        join(app, "node_modules/dep/index.js"),
+        join(root, "shared/util.js"),
+      ];
+      expect(outsideInputs(inputs, app)).toEqual([join(root, "shared/util.js")]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("a file under an outside node_modules stands for itself by the nearest lockfile above it; one inside the project's own tree does not", () => {
+    const { root, app } = monorepo();
+    try {
+      // Hoisted to the workspace root: the root's lockfile is what changes with an install.
+      expect(outsideInputs([join(root, "node_modules/hoisted/index.js")], app)).toEqual([join(root, "pnpm-lock.yaml")]);
+      // A shared package's own node_modules, with no lockfile of its own: the next one up.
+      expect(outsideInputs([join(root, "shared/node_modules/inner/index.js")], app)).toEqual([join(root, "pnpm-lock.yaml")]);
+      // The project's node_modules and its lockfile: both inside, the walk has them.
+      expect(outsideInputs([join(app, "node_modules/dep/index.js")], app)).toEqual([]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("what the project hash does not walk (.wrangler, .sproutboat, .git, .sproutd) is listed when the bundle read it", () => {
+    const { root, app } = monorepo();
+    try {
+      expect(outsideInputs([join(app, ".wrangler/tmp/gen.js")], app)).toEqual([join(app, ".wrangler/tmp/gen.js")]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("a symlink to the project's folder and a project reached through a link give the same list", () => {
+    const { root, app } = monorepo();
+    try {
+      symlinkSync(app, join(root, "applink"));
+      expect(outsideInputs([join(app, "src/index.js"), join(root, "shared/util.js")], join(root, "applink"))).toEqual([join(root, "shared/util.js")]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("the inputs file is one line per file, \"<sha256>  <path>\", and a deleted file is \"missing  <path>\"", () => {
+    const dir = scratch();
+    try {
+      write(join(dir, "a.js"), "one");
+      expect(inputsText([join(dir, "a.js"), join(dir, "gone.js")])).toBe(`${sha256("one")}  ${join(dir, "a.js")}\nmissing  ${join(dir, "gone.js")}\n`);
+      expect(inputsText([])).toBe("");
+      // A path that cannot be one line is left out rather than written wrong.
+      expect(inputsText([join(dir, "a\nb.js")])).toBe("");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("the build folder carries the inputs file, empty when nothing outside was read", () => {
+    const { dir, file } = project({});
+    const out = join(scratch(), "out");
+    try {
+      const module = join(dir, "module.so");
+      writeFileSync(module, "x");
+      const written = writeLayout(out, readProject(file), module, "abc  /x\n");
+      expect(readFileSync(join(out, "inputs"), "utf8")).toBe("abc  /x\n");
+      expect(written.files).toContain("inputs");
+      writeLayout(out, readProject(file), module);
+      expect(readFileSync(join(out, "inputs"), "utf8")).toBe("");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+      rmSync(out, { recursive: true, force: true });
+    }
   });
 });
