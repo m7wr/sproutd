@@ -124,9 +124,9 @@ export async function runtimeWrap(): Promise<Uint8Array> {
 
 // The CLI's bundler (`bundleHandler`) and its node built-in shims: `sproutboat build`'s own code, so
 // an Alchemy bundle compiles the way it does through the CLI (no Bun browser polyfills in the app).
-const CLI_COMMIT = "df40ff2ed6ac05b72a1c78a66a493ce6a84c09ac";
+const CLI_COMMIT = "86439c59d774f7064802968aa1826d2fa2592ee9";
 export const BUNDLER_FILES = [
-  { path: "src/bundle.ts", sha256: "162fe749fe1806c51c29d665fcc2e455190aa0e2682696aa27f678f7b8382001" },
+  { path: "src/bundle.ts", sha256: "784024a148748011309232e60d3d1d0224dfa4b99b80596138990091fae995dd" },
   { path: "src/node-shims.ts", sha256: "d40e0c1e51e67b613c791c98a4b0fee9988cec7d70a5f37bdd5715a80b3606a0" },
 ];
 

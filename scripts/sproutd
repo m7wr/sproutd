@@ -30,7 +30,7 @@ set -eu
 
 COMPAT_URL=https://github.com/sproutboat/sproutd/blob/main/COMPATIBILITY.md
 BUN_MIN=1.4.5
-HASH_FORMAT=2
+HASH_FORMAT=3
 
 say() { printf '%s\n' "$*" >&2; }
 # Output is quiet, as workerd's is: serve prints a line per compiled app, and errors. --verbose (or SPROUTD_VERBOSE=1) also prints the compile
@@ -100,11 +100,13 @@ wrangler_of() {
 # except what the daemon reads at serve time or writes itself (.dev.vars, secrets.env, .wrangler/, .sproutboat/, and
 # .sproutd/, the state directory of an earlier sproutd), a build kept inside the project (sproutd build --out DIR/dist),
 # .git and node_modules (the lockfile stands for them).
+# Files an app imports from outside its folder (a monorepo's ../shared/util.js) are not in that walk: the compile lists
+# them in an `inputs` file kept beside the build (inputs_lines), and source_hash adds their current contents.
 # xargs runs a command, not a function: the hashing tool by name ("shasum -a 256" is a command and its arguments, so it
 # is split on purpose below).
 if command -v sha256sum >/dev/null 2>&1; then sha_files_cmd=sha256sum; else sha_files_cmd="shasum -a 256"; fi
 # shellcheck disable=SC2086
-source_hash() {
+project_hash() {
   dir=$1 kit=$2 wrangler=$3
   # A build kept inside the project (EXCLUDE is its absolute path, set by sproutd build --out) is not source.
   skip=./.sproutd-no-such-path
@@ -127,6 +129,32 @@ source_hash() {
         LC_ALL=C sort | tr '\n' '\0' | xargs -0 $sha_files_cmd
     )
   } | sha_in
+}
+
+# inputs_lines FILE: the current state of every file an `inputs` file lists, as the compile wrote it: one line each,
+# "<sha256>  <absolute path>", or "missing  <path>" when the file is gone or unreadable (a deleted import is a change, not an
+# error). Nothing for no file or an empty one.
+inputs_lines() {
+  [ -s "$1" ] || return 0
+  while IFS= read -r l; do
+    p=${l#*  }
+    if [ -f "$p" ] && [ -r "$p" ]; then printf '%s  %s\n' "$(sha_in < "$p")" "$p"; else printf 'missing  %s\n' "$p"; fi
+  done < "$1"
+}
+
+# combined_hash PROJECT_HASH INPUT_LINES: the project hash alone when nothing outside the project is read, else the hash of
+# both (the lines are inputs_lines output, or the text of an `inputs` file as the compile wrote it).
+combined_hash() {
+  if [ -z "$2" ]; then printf '%s\n' "$1"; else printf 'project %s\ninputs\n%s\n' "$1" "$2" | sha_in; fi
+}
+
+# The hash of a project's source, outside files included: the project walk (project_hash) and the contents of every file the
+# project's last build read from outside it (its `inputs` file). The first build has no list yet, so it is the project alone;
+# after a build the list is there, and an edit to, a deletion of, or a change to the importing file that adds a new outside
+# import (that file is in the walk, or in the list) changes the hash.
+source_hash() {
+  dir=$1 kit=$2 wrangler=$3
+  combined_hash "$(project_hash "$dir" "$kit" "$wrangler")" "$(inputs_lines "$dir/.sproutboat/build/sproutd/inputs")"
 }
 
 # The Bun a compile runs on. By default sproutd's own, which the installer puts in <version>/bun/bun (never on PATH).
@@ -228,14 +256,21 @@ show_failure() {
   say "See COMPATIBILITY.md: $COMPAT_URL"
 }
 
-# compile_to_cache DIR WRANGLER HASH -> prints the cache directory holding module.so, wrangler.jsonc and build.json.
+# entry_current DIR: a cache entry's outside files are the ones it was built from (an entry without an `inputs` file read none).
+entry_current() {
+  [ ! -s "$1/inputs" ] || [ "$(inputs_lines "$1/inputs")" = "$(cat "$1/inputs")" ]
+}
+
+# compile_to_cache DIR WRANGLER HASH -> prints the cache directory holding module.so, wrangler.jsonc, build.json and inputs.
+# HASH is the project hash (project_hash), the entry's name; the entry is used only while the outside files it read are
+# unchanged, else the project compiles again and replaces it.
 compile_to_cache() {
   dir=$1 wrangler=$2 hash=$3
   root=$(cache_root)/apps
   name=$(app_name "$dir")
   short=$(printf '%s' "$hash" | cut -c1-16)
   dest=$root/$name-$short
-  if [ -f "$dest/module.so" ] && [ -f "$dest/build.json" ]; then printf '%s\n' "$dest"; return 0; fi
+  if [ -f "$dest/module.so" ] && [ -f "$dest/build.json" ] && entry_current "$dest"; then printf '%s\n' "$dest"; return 0; fi
   need_bun "$name"
   mkdir -p "$root" || die "cannot make $root"
   work=$(mktemp -d "$root/.compile.XXXXXX") || die "cannot write to $root"
@@ -251,7 +286,7 @@ compile_to_cache() {
     # The kit's notes (a raised compatibility_date, and the like) are printed on success with --verbose.
     if verbose && [ -s "$work/stderr" ]; then sed 's/^/  /' "$work/stderr" >&2; fi
     # Another sproutd may have finished the same build meanwhile: keep the first.
-    if [ -f "$dest/module.so" ]; then rm -rf "$work"; else rm -rf "$dest"; mv "$work/out" "$dest"; rm -rf "$work"; fi
+    if [ -f "$dest/module.so" ] && entry_current "$dest"; then rm -rf "$work"; else rm -rf "$dest"; mv "$work/out" "$dest"; rm -rf "$work"; fi
     say "sproutd: compiled $name in $(($(date +%s) - t0)) s"
     prune_cache "$root" "$name"
     printf '%s\n' "$dest"
@@ -281,19 +316,20 @@ ensure_built() {
   dir=$1 wrangler=${2:-$(wrangler_of "$1")}
   bout=$dir/.sproutboat/build/sproutd
   need_kit "$(app_name "$dir")"
-  hash=$(source_hash "$dir" "$KIT" "$wrangler")
+  phash=$(project_hash "$dir" "$KIT" "$wrangler")
+  hash=$(combined_hash "$phash" "$(inputs_lines "$bout/inputs")")
   if [ -f "$bout/module.so" ] && [ -f "$bout/source.sha256" ] && [ "$(cat "$bout/source.sha256")" = "$hash" ]; then
     vsay "sproutd: $(app_name "$dir") is up to date"
     return 0
   fi
-  from=$(compile_to_cache "$dir" "$wrangler" "$hash") || return $?
-  install_build "$dir" "$wrangler" "$hash" "$from"
+  from=$(compile_to_cache "$dir" "$wrangler" "$phash") || return $?
+  install_build "$dir" "$wrangler" "$phash" "$from"
 }
 
-# install_build DIR WRANGLER HASH FROM: swap the build in FROM (the cache directory compile_to_cache made for HASH) into
-# the project's build directory. The hash file goes last, and every file is placed by rename.
+# install_build DIR WRANGLER PROJECT_HASH FROM: swap the build in FROM (the cache directory compile_to_cache made for
+# PROJECT_HASH) into the project's build directory. The hash file goes last, and every file is placed by rename.
 install_build() {
-  dir=$1 wrangler=$2 hash=$3 from=$4
+  dir=$1 wrangler=$2 phash=$3 from=$4
   bout=$dir/.sproutboat/build/sproutd
   mkdir -p "$bout" || die "cannot make $bout"
   place "$from/build.json" "$bout/build.json"
@@ -304,6 +340,11 @@ install_build() {
     *.toml) place "$from/wrangler.jsonc" "$bout/wrangler.jsonc" ;;
     *) rm -f "$bout/wrangler.jsonc" ;;
   esac
+  # The files the build read from outside the project: kept beside it, so the next start hashes them too. The hash it is
+  # kept under is the one of the list as the compile read it (not as the files are now), so an edit made during the compile is
+  # seen as a change.
+  if [ -s "$from/inputs" ]; then place "$from/inputs" "$bout/inputs"; else rm -f "$bout/inputs"; fi
+  hash=$(combined_hash "$phash" "$(cat "$from/inputs" 2>/dev/null || :)")
   printf '%s\n' "$hash" > "$bout/source.sha256.tmp.$$" && mv -f "$bout/source.sha256.tmp.$$" "$bout/source.sha256"
 }
 
@@ -763,7 +804,7 @@ cmd_build() {
     [ -n "$list" ] || die "$t: no wrangler.json, wrangler.jsonc or wrangler.toml in it or in its folders"
     printf '%s\n' "$list" | while IFS="$(printf '\t')" read -r dir wrangler; do
       need_kit "$(app_name "$dir")"
-      hash=$(source_hash "$dir" "$KIT" "$wrangler")
+      hash=$(project_hash "$dir" "$KIT" "$wrangler")
       if [ -z "$out" ]; then ensure_built "$dir" "$wrangler" || exit 1; continue; fi
       from=$(compile_to_cache "$dir" "$wrangler" "$hash") || exit 1
       if [ "$folder" = 1 ]; then dest=$out/$(app_name "$dir"); else dest=$out; fi

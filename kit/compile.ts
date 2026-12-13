@@ -34,13 +34,14 @@ import {
   mkdtempSync,
   readFileSync,
   readdirSync,
+  realpathSync,
   renameSync,
   rmSync,
   statSync,
   writeFileSync,
 } from "node:fs";
 import { availableParallelism, freemem, tmpdir } from "node:os";
-import { dirname, join, posix, resolve } from "node:path";
+import { dirname, join, posix, relative, resolve, sep } from "node:path";
 
 /** One refusal: what is wrong and the wrangler field (or kit part) it is about. */
 export type Refusal = { reason: string; field: string };
@@ -639,7 +640,7 @@ export type Bundler = (
   entryPath: string,
   projectDir: string,
   options?: { compatibilityDate?: string },
-) => Promise<{ code: string }>;
+) => Promise<{ code: string; inputs?: string[] }>;
 
 /** Load the pipeline the kit carries. The imports are paths at run time: the files are the runtime's and the CLI's, not this repo's. */
 export async function loadWrapper(kitRoot: string): Promise<Wrapper> {
@@ -717,16 +718,93 @@ export function normaliseImports(source: string): string {
   return prefix + imports + rest.replace(/^import(?=["'{*])/gm, "import ");
 }
 
-/** Bundle the app the way `sproutboat build` does. The bundler is the CLI's own; a bundle it refuses is a refusal here. */
-export async function bundleApp(project: WranglerProject, bundler: Bundler, projectDir: string): Promise<string> {
+/**
+ * Bundle the app the way `sproutboat build` does. The bundler is the CLI's own; a bundle it refuses is a refusal here.
+ * `inputs` is every file the bundler read (real absolute paths; none from a bundler that does not report them).
+ */
+export async function bundleApp(
+  project: WranglerProject,
+  bundler: Bundler,
+  projectDir: string,
+): Promise<{ code: string; inputs: string[] }> {
   if (!existsSync(project.main)) refuse("main", `${project.main} does not exist (from the wrangler file's \`main\`)`);
-  let result: { code: string };
+  let result: { code: string; inputs?: string[] };
   try {
     result = await bundler(project.main, projectDir, { compatibilityDate: project.compatibilityDate });
   } catch (error) {
     refuse("main", `the app did not bundle: ${error instanceof Error ? error.message : String(error)}`);
   }
-  return normaliseImports(result.code);
+  return { code: normaliseImports(result.code), inputs: result.inputs ?? [] };
+}
+
+// ---------------------------------------------------------------------------
+// The files a build read outside what its hash already covers
+// ---------------------------------------------------------------------------
+
+/** What `sproutd`'s source hash does not walk inside a project (scripts/sproutd): a bundle can still read from them. */
+const UNWALKED = new Set([".git", ".wrangler", ".sproutboat", ".sproutd"]);
+
+/** A package manager's lockfile: what stands for `node_modules` in the source hash. */
+const LOCKFILES = ["bun.lock", "bun.lockb", "package-lock.json", "npm-shrinkwrap.json", "pnpm-lock.yaml", "yarn.lock"];
+
+const realOr = (path: string): string => {
+  try {
+    return realpathSync(path);
+  } catch {
+    return resolve(path);
+  }
+};
+
+/**
+ * The files outside the project's own walk that a build depends on, from what the bundler read: files the app imports
+ * from outside the project folder (a monorepo's `../shared/util.js`), sorted. The source hash walks the project itself,
+ * and a lockfile stands for `node_modules`: a file under `node_modules` is not listed, the nearest lockfile above it is
+ * when that is outside the project (a workspace root's hoisted install).
+ */
+export function outsideInputs(inputs: string[], projectDir: string): string[] {
+  const root = realOr(projectDir);
+  const inside = (path: string) => path === root || path.startsWith(root + sep);
+  const out = new Set<string>();
+  for (const input of inputs) {
+    const path = realOr(input);
+    const parts = path.split(sep);
+    const modules = parts.indexOf("node_modules");
+    if (modules >= 0) {
+      for (let dir = parts.slice(0, modules).join(sep) || sep; ; dir = dirname(dir)) {
+        const lock = LOCKFILES.map((name) => join(dir, name)).find((candidate) => existsSync(candidate));
+        if (lock !== undefined) {
+          if (!inside(lock)) out.add(realOr(lock));
+          break;
+        }
+        if (dir === dirname(dir)) break;
+      }
+      continue;
+    }
+    if (inside(path) && !UNWALKED.has(relative(root, path).split(sep)[0]!)) continue;
+    out.add(path);
+  }
+  return [...out].sort();
+}
+
+/**
+ * The `inputs` file of a build: one line per outside file, `<sha256>  <absolute path>`, or `missing  <path>` for one that
+ * is gone. The source hash (scripts/sproutd inputs_lines) reads the same files the same way, so an edit, a new file and a
+ * deleted file each change the text. A path with a newline in it cannot be one line and is left out. Hashed here, right
+ * after the bundle, so an edit during the (long) compile still shows up as stale.
+ */
+export function inputsText(paths: string[]): string {
+  const lines: string[] = [];
+  for (const path of paths) {
+    if (path.includes("\n")) continue;
+    let digest = "missing";
+    try {
+      digest = sha256(readFileSync(path));
+    } catch {
+      // unreadable counts as missing
+    }
+    lines.push(`${digest}  ${path}`);
+  }
+  return lines.length === 0 ? "" : `${lines.join("\n")}\n`;
 }
 
 /**
@@ -846,7 +924,7 @@ const writeAtomic = (path: string, data: Uint8Array | string) => {
  * `wrangler.jsonc`), build.json, then the module by rename. A byte-identical
  * module is left alone, as `sproutboat build` leaves it.
  */
-export function writeLayout(outDir: string, project: WranglerProject, modulePath: string) {
+export function writeLayout(outDir: string, project: WranglerProject, modulePath: string, inputs = "") {
   const dir = resolve(outDir);
   mkdirSync(dir, { recursive: true });
   const bytes = readFileSync(modulePath);
@@ -861,8 +939,9 @@ export function writeLayout(outDir: string, project: WranglerProject, modulePath
   rmSync(join(dir, "wrangler.json"), { force: true });
   writeAtomic(join(dir, "wrangler.jsonc"), project.text);
   writeAtomic(join(dir, "build.json"), `${JSON.stringify(buildInfo(project), null, 2)}\n`);
+  writeAtomic(join(dir, "inputs"), inputs);
   if (!same) writeAtomic(dest, bytes);
-  return { dir, moduleSha: moduleHash, moduleBytes: bytes.byteLength, changed: !same, files: ["module.so", "wrangler.jsonc", "build.json"] };
+  return { dir, moduleSha: moduleHash, moduleBytes: bytes.byteLength, changed: !same, files: ["module.so", "wrangler.jsonc", "build.json", "inputs"] };
 }
 
 export type CompileArgs = { wrangler: string; out: string; cache?: string };
@@ -903,7 +982,9 @@ export async function compile(argv: string[], kitRoot: string = import.meta.dir)
 
   // The CLI's bundler and the runtime's wrapper: whatever `sproutboat build --target sproutd` compiles, the kit compiles.
   const bundler = await loadBundler(kitRoot);
-  const bundle = await bundleApp(project, bundler, dirname(resolve(args.wrangler)));
+  const projectDir = dirname(resolve(args.wrangler));
+  const { code: bundle, inputs } = await bundleApp(project, bundler, projectDir);
+  const inputsFile = inputsText(outsideInputs(inputs, projectDir));
   const assets = planAssets(
     project,
     dirname(resolve(args.wrangler)),
@@ -959,7 +1040,7 @@ export async function compile(argv: string[], kitRoot: string = import.meta.dir)
       process.exitCode = 1;
       throw new Error(`compile driver exit ${child.exitCode}`);
     }
-    const written = writeLayout(args.out, project, moduleOut);
+    const written = writeLayout(args.out, project, moduleOut, inputsFile);
     rmSync(work, { recursive: true, force: true });
     return written;
   } catch (error) {
