@@ -9,8 +9,14 @@
 #     writes back to the repo.
 #   * Pinned action SHAs (no floating tags).
 #
-# Draft pull requests skip the builds (`check`, `asan`); mark a PR ready for review to run them.
+# Draft pull requests skip the builds (`check`, `check-arm64`, `asan`, `asan-arm64`); mark a PR ready for review to run them.
 # The `prepublish` and `api` jobs run on every pull request, drafts included.
+#
+# Docs-only pull requests skip the heavy jobs (`check`, `check-arm64`, `asan`, `asan-arm64`, `api`). The `changes` job below
+# decides. A job skipped by its own `if` counts as passing for the required checks, so a docs-only PR stays mergeable; a
+# workflow-level `paths-ignore` would leave them pending forever. That is also why `check` and `asan` are written as two
+# plain jobs each and not a matrix: a skipped matrix job is reported as "matrix.name", not under the name the ruleset requires.
+# `prepublish` is NOT skipped: it is the gate that reads docs (closed or archived note names, gitleaks).
 name: ci
 on:
   push:
@@ -27,31 +33,51 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # Does this change touch anything but documentation? On a pull request: the files the merge would change (the merge commit
+  # against its first parent). A file is documentation only if it is a top-level *.md, a *.md under docs/, or the pull request
+  # template: nothing in the build, the tests, the kit or the release reads those (the kit takes LICENSE, which is not in the
+  # list; test/corpus/*.md is read by prepublish and stays code; COMPATIBILITY.md is only linked to, never read). Anything else,
+  # an empty or unreadable diff, and every push to main or manual run counts as code: the heavy jobs run.
+  changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      code: ${{ steps.filter.outputs.code }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 2
+      - id: filter
+        run: |
+          set -u
+          code=true
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            files=$(git diff --name-only --no-renames HEAD^1 HEAD) || files=
+            echo "changed files:"; printf '%s\n' "$files"
+            other=$(printf '%s\n' "$files" | grep -vE '^([^/]+\.md|docs/.+\.md|\.github/pull_request_template\.md)$' || true)
+            if [ -n "$files" ] && [ -z "$other" ]; then
+              code=false
+            fi
+          fi
+          echo "code=$code"
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+
   # Typecheck, script lint, the C++ header unit tests, the build of the generation and its host, and the open-mode smokes.
   # Everything here runs without root, cgroups, Landlock, S3 or a store. The root and kernel-level smokes are run by hand.
   #
   # Two legs, the same steps: `check` (Linux x86-64, inputs/expected.json) and `check-arm64` (Linux aarch64 on
-  # GitHub's arm64 runner, SPROUTD_TARGET=aarch64-linux-gnu.2.31, inputs/expected-aarch64.json).
+  # GitHub's arm64 runner, SPROUTD_TARGET=aarch64-linux-gnu.2.31, inputs/expected-aarch64.json). The arm64 leg reuses
+  # this leg's steps through a YAML alias (`*check-steps`).
   check:
-    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
-    name: ${{ matrix.name }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - name: check
-            os: ubuntu-latest
-            target: x86_64-linux-gnu.2.31
-          - name: check-arm64
-            os: ubuntu-24.04-arm
-            target: aarch64-linux-gnu.2.31
-    runs-on: ${{ matrix.os }}
+    needs: changes
+    if: needs.changes.outputs.code == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false)
+    runs-on: ubuntu-latest
     timeout-minutes: 60
     env:
       SPROUTD_CACHE: ${{ github.workspace }}/.sproutd-cache
       # The Zig target of every native artifact (build/deps.ts); it also picks the expected digests (build/build.ts).
-      SPROUTD_TARGET: ${{ matrix.target }}
-    steps:
+      SPROUTD_TARGET: x86_64-linux-gnu.2.31
+    steps: &check-steps
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
@@ -173,8 +199,21 @@ jobs:
       - name: Idle wakeups smoke
         run: bun test/idle-wake-smoke.ts out/ci/generation/native-host --part idle
 
+  # The arm64 leg of `check`: the same steps (the alias), on GitHub's arm64 runner.
+  check-arm64:
+    needs: changes
+    if: needs.changes.outputs.code == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false)
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    env:
+      SPROUTD_CACHE: ${{ github.workspace }}/.sproutd-cache
+      SPROUTD_TARGET: aarch64-linux-gnu.2.31
+    steps: *check-steps
+
   # The API crate (deploy/api-rs, sproutd-api): format, lint, its tests against a fake admin socket, a release build and the black-box suite.
   api:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     defaults:
@@ -202,20 +241,14 @@ jobs:
   # cross-compiled by Zig, whose sanitizer runtime for the glibc target is not bundled;
   # a full-host sanitizer build is a follow-up (plan in the PR body).
   asan:
-    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
-    name: ${{ matrix.name }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { name: asan, os: ubuntu-latest }
-          - { name: asan-arm64, os: ubuntu-24.04-arm }
-    runs-on: ${{ matrix.os }}
+    needs: changes
+    if: needs.changes.outputs.code == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false)
+    runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
       ASAN_OPTIONS: detect_leaks=0:halt_on_error=1
       UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
-    steps:
+    steps: &asan-steps
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - name: ASan + UBSan on the header unit tests
         run: |
@@ -228,6 +261,16 @@ jobs:
               -fsanitize=address,undefined -o "$RUNNER_TEMP/$t" "test/$t.cpp"
             "$RUNNER_TEMP/$t"
           done
+
+  asan-arm64:
+    needs: changes
+    if: needs.changes.outputs.code == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false)
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 20
+    env:
+      ASAN_OPTIONS: detect_leaks=0:halt_on_error=1
+      UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
+    steps: *asan-steps
 
   # The pre-publish gate (docs/prepublish.md) on every pull request (drafts included) and every push to main: no closed or
   # archived path in the tree, gitleaks with .gitleaks.toml, the licence check of deploy/api-rs, the licence fields and the
