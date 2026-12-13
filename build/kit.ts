@@ -21,6 +21,7 @@
 //   bearssl/     the pinned BearSSL archive (deps.ts extracts its headers for the link);
 //   compile      kit/compile.ts, the entry (run it with bun);
 //   LICENSE      sproutd's Apache-2.0 text;  NOTICE  the third-party notices of what is inside;
+//   THIRD-PARTY.md  the long form of NOTICE (copyright lines, licence texts, pins);
 //   manifest.json  { version, abi, generationDigests, runtime, hostTargets, files }.
 //
 // The generation's app-0 files and native-host/manifest.json are copied with the build machine
@@ -276,7 +277,7 @@ export function kitNotice(): string {
     "The generation also carries third-party code that is not a separate file: the shared prelude and the",
     "template app embed Monocypher (BSD-2-Clause), web-streams-polyfill (MIT), the Porffor runtime (MIT) and",
     "Mozilla CA certificate data (MPL-2.0). Their copyright lines and full licence texts are in",
-    "THIRD-PARTY.md in the sproutd repository: https://github.com/sproutboat/sproutd/blob/main/THIRD-PARTY.md",
+    "`THIRD-PARTY.md` at the root of this kit (also https://github.com/sproutboat/sproutd/blob/main/THIRD-PARTY.md).",
     "",
     "Zig is not in this kit: the first compile fetches the pinned Zig for the host, and Zig's licence files",
     "come with it.",
@@ -466,6 +467,8 @@ export async function pack(options: PackOptions) {
     for (const rel of DRIVER_FILES) put(join(ROOT, rel), rel);
     // The licence the kit's own code ships under, and the notice the third-party components require.
     put(join(ROOT, "LICENSE"), "LICENSE");
+    // The long form of NOTICE (every component's licence text and pin), as the repo ships it.
+    put(join(ROOT, "THIRD-PARTY.md"), "THIRD-PARTY.md");
     mkdirSync(dirname(join(kit, "NOTICE")), { recursive: true });
     writeFileSync(join(kit, "NOTICE"), kitNotice());
     copied.push("NOTICE");

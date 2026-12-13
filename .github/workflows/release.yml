@@ -106,6 +106,10 @@ jobs:
              out/ci/generation/native-host/libsprout-native.so \
              "${DIR}/"
           chmod 755 "${DIR}/native-host"
+          # The binaries embed BearSSL, Porffor (MIT), Monocypher (BSD-2-Clause) and others, and
+          # link uWebSockets (Apache-2.0): their notices must travel with the binaries.
+          cp LICENSE NOTICE THIRD-PARTY.md "${DIR}/"
+          chmod 644 "${DIR}/LICENSE" "${DIR}/NOTICE" "${DIR}/THIRD-PARTY.md"
           tar -czf "${DIR}.tar.gz" "${DIR}"
           sha256sum "${DIR}.tar.gz" > "${DIR}.tar.gz.sha256"
           rm -rf "${DIR}"
@@ -171,6 +175,10 @@ jobs:
           test -f "${DIR}/module-a.so"
           test -f "${DIR}/module-b.so"
           test -f "${DIR}/libsprout-native.so"
+          # The licence files must ship next to the binaries, and not be empty.
+          for f in LICENSE NOTICE THIRD-PARTY.md; do
+            test -s "${DIR}/${f}" || { echo "::error::the runtime tarball lacks ${f}"; exit 1; }
+          done
           tar -tzf "${DIR}.tar.gz" > "${DIR}.contents"
           cat "${DIR}.contents"
           rm -rf "${DIR}" "${DIR}.contents"
@@ -196,6 +204,7 @@ jobs:
           test -x "${KIT}/compile"
           test -f "${KIT}/LICENSE"
           test -f "${KIT}/NOTICE"
+          test -f "${KIT}/THIRD-PARTY.md"
           test -d "${KIT}/porffor"
           ( cd "${KIT}" && find . -type f | sed 's|^\./||' | sort ) > packed.txt
           { jq -r '.files | keys[]' "${KIT}/manifest.json"; echo manifest.json; } | sort -u > named.txt

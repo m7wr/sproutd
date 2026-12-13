@@ -27,8 +27,8 @@ which does this automatically, for a candidate and for a final release alike:
 2. Runs the `sproutd serve` smoke (`test/sproutd-serve-smoke.ts`): it serves a
    `wrangler.jsonc` app and curls it.
 3. Packs `sproutd` and its runtime (`module-a.so`, `module-b.so`,
-   `libsprout-native.so`), and the front command `bin/sproutd`
-   (`scripts/sproutd`), into one tarball and writes its SHA-256.
+   `libsprout-native.so`), the front command `bin/sproutd`
+   (`scripts/sproutd`), and the licence files (`LICENSE`, `NOTICE`, `THIRD-PARTY.md`) into one tarball and writes its SHA-256.
 4. Packs the compile kit (`sproutd-kit-VERSION.tar.gz`, docs/kit.md) and checks it.
 5. Writes `sproutd-VERSION-checksums.json`: the SHA-256 and size of both tarballs,
    which `scripts/install.sh` checks each download against.
@@ -125,7 +125,9 @@ tar -xzf "sproutd-${VERSION}-linux-x64.tar.gz"
 The tarball expands to a directory holding the daemon as `sproutd` (a symlink to
 `native-host`, the same executable under the name that selects the `serve`
 front door) plus the runtime libraries it needs (`module-a.so`, `module-b.so`,
-`libsprout-native.so`), and `bin/sproutd`, the front command users run. The
+`libsprout-native.so`), `bin/sproutd`, the front command users run, and the licence
+files `LICENSE`, `NOTICE` and `THIRD-PARTY.md` (the release fails if any is missing or
+empty; the binaries embed MIT and BSD code whose notices must travel with them). The
 daemon finds its runtime next to itself, so the directory can live anywhere.
 
 `bin/sproutd` (`scripts/sproutd`, POSIX sh) is what the installer links to

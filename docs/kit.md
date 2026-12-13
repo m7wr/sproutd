@@ -123,6 +123,7 @@ sproutd-kit-<version>/
   LICENSE, NOTICE    how the kit may be copied: sproutd's Apache-2.0 text, and the notices of the
                      third-party code inside (Porffor, BearSSL, and the runtime files from the
                      sproutboat/packages and sproutboat/cli repositories, all MIT)
+  THIRD-PARTY.md     the long form of NOTICE: every component's copyright line, licence and pin
   generation/        what the compile reads of a built generation
     manifest.json
     app-0/           the template app: its metadata, its C units (porf.h, porf__main.c,
@@ -202,8 +203,9 @@ bun build/kit.ts out/ci 2026.12.22                 # sproutd-kit-2026.12.22.tar.
 `inputs/expected.json` (`--allow-new` packs an unqualified one, as `bun run build`
 needs it), refuses a version that is not `YYYY.MM.DD[.N][-rc.K]` (a release candidate adds `-rc.K`), and lists every file it
 put in the tarball in `manifest.json`. `LICENSE` (the Apache-2.0 text) and
-`NOTICE` (the third-party notices the MIT files in the kit require) are packed
-at the root, and `compile` re-hashes both like every other file.
+`NOTICE` (the third-party notices the MIT files in the kit require) and
+`THIRD-PARTY.md` are packed at the root, and `compile` re-hashes all three like
+every other file.
 
 The pack is reproducible. The generation files it copies are normalised on the
 way in: the build's absolute paths (checkout, cache, Zig, temporary tree)
