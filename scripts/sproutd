@@ -452,13 +452,20 @@ descendants_of() {
 # own trap removes its work directory; anything still there after two seconds gets KILL.
 stop_tree() {
   st_root=$1
-  st_tree=$(descendants_of "$st_root")
-  # shellcheck disable=SC2086 # pids, one per line
+  st_tree=" $(descendants_of "$st_root" | tr '\n' ' ')"
+  # shellcheck disable=SC2086 # pids
   kill -TERM $st_tree "$st_root" 2>/dev/null || :
   st_i=0 st_alive=1
   while [ "$st_alive" = 1 ] && [ "$st_i" -lt 20 ]; do
     st_alive=0
-    for st_p in $st_tree; do if kill -0 "$st_p" 2>/dev/null; then st_alive=1; fi; done
+    for st_p in $st_tree; do
+      kill -0 "$st_p" 2>/dev/null || continue
+      st_alive=1
+      # What it started after the first look is stopped too.
+      for st_n in $(descendants_of "$st_p"); do
+        case $st_tree in *" $st_n "*) ;; *) st_tree="$st_tree$st_n "; kill -TERM "$st_n" 2>/dev/null || : ;; esac
+      done
+    done
     if [ "$st_alive" = 1 ]; then nap; st_i=$((st_i + 1)); fi
   done
   if [ "$st_alive" = 1 ]; then

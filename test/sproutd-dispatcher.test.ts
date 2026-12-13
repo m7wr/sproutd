@@ -781,20 +781,29 @@ test("a save during a compile kills that compile and starts again from the newes
   for (const c of starts(l)) expect(alive(c.pid)).toBe(false);
 }, 60_000);
 
-test("a compile that finished on a source that has changed since is dropped, not swapped in", async () => {
+test("a compile that finishes on a source that has changed since is dropped, not swapped in", async () => {
   const l = layout();
+  stubInotify(l);
   const p = project(l.dir, "visits", srcOf("v1"));
-  const s = session(l, ["./visits"], { SPROUTD_WATCH: "poll", SPROUTD_WATCH_POLL_S: "1" });
+  // Events only, and none for the second save: nothing but the finished compile wakes the loop, so it meets a source that
+  // changed under it (v3) with a finished build of v2, which must not be swapped in.
+  const s = session(l, ["./visits"], { SPROUTD_WATCH_POLL_S: "3600" });
   await s.up();
-  setDelay(l, 1);
+  await waitFor("inotifywait", () => existsSync(l.log + ".inotify"));
+  setDelay(l, 1.5);
   const seen = new Set<string>();
   const sample = () => seen.add(readModule(p));
   writeSrc(p, "v2");
-  await waitFor("the v2 compile to start", () => starts(l).some((c) => c.src === srcOf("v2")), 15_000, sample);
-  // Change it again right after the compile read its source, and let that compile run to its end before the loop's next look
-  // can kill it: whichever way it goes, v2 is never in the build directory.
+  writeFileSync(l.log + ".trigger", "");
+  await waitFor("the v2 compile to start", () => starts(l).some((c) => c.src === srcOf("v2")), 5_000, sample);
   writeSrc(p, "v3");
-  await waitFor("the final build", () => readModule(p) === moduleOf("v3"), 20_000, sample);
+  await waitFor("the v2 compile to finish", () => finished(l).includes(`visits ${srcOf("v2")}`), 8_000, sample);
+  await waitFor("the drop", () => s.err().includes("sproutd: visits changed again while it compiled; that build is dropped"), 5_000, sample);
+  expect(readModule(p)).toBe(moduleOf("v1"));
+  // Then the event for v3: it compiles, and only that is swapped in.
+  setDelay(l, 0);
+  writeFileSync(l.log + ".trigger", "");
+  await waitFor("the final build", () => readModule(p) === moduleOf("v3"), 8_000, sample);
   await s.stop();
   expect([...seen].filter(Boolean).sort()).toEqual([moduleOf("v1"), moduleOf("v3")].sort());
 }, 60_000);
