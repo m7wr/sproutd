@@ -110,6 +110,12 @@ sproutd build ./visits --out ./release/visits   # compile only, for CI
 sproutd serve ./release                      # apps compiled already: served as they are, nothing compiled
 ```
 
+With `--watch`, a save while a project compiles stops that compile and starts again from the newest
+source, so a stale build is never swapped in, and a failed compile keeps the last build serving. Saves are seen at once
+when `inotifywait` (the `inotify-tools` package, Linux; optional) is installed, and by polling each second when it is
+not or when `SPROUTD_WATCH=poll` is set (network folders send no change events). Folders reached through symlinks are
+not watched by `inotifywait`; a slower poll still picks them up.
+
 A compile error prints the kit's reason (with the file and line when the compiler gives one)
 and a link to [COMPATIBILITY.md](COMPATIBILITY.md), and exits non-zero.
 

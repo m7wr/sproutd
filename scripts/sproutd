@@ -5,7 +5,9 @@
 #   sproutd serve ./my-app/wrangler.jsonc
 #   sproutd serve ./apps              a folder of projects: compile each one that changed, serve them all
 #   sproutd serve ./release           apps compiled already (module.so, wrangler.jsonc, build.json): serve, no Bun needed
-#   sproutd serve --watch ./my-app    also recompile on save; the daemon swaps the new module in between requests
+#   sproutd serve --watch ./my-app    also recompile on save; the daemon swaps the new module in between requests. A save while
+#                                     a compile runs kills it and compiles the newest source; the stale build is never swapped in.
+#                                     With inotifywait (inotify-tools, Linux) installed a save is seen at once; else it polls each second
 #   sproutd serve --verbose ...       also print what a start knows (SPROUTD_VERBOSE=1 does the same; see sproutd serve --help)
 #   sproutd build ./my-app [--out DIR]   compile only (for CI): DIR gets module.so, wrangler.jsonc and build.json
 #   sproutd --version (or -V)        the release version
@@ -285,6 +287,14 @@ ensure_built() {
     return 0
   fi
   from=$(compile_to_cache "$dir" "$wrangler" "$hash") || return $?
+  install_build "$dir" "$wrangler" "$hash" "$from"
+}
+
+# install_build DIR WRANGLER HASH FROM: swap the build in FROM (the cache directory compile_to_cache made for HASH) into
+# the project's build directory. The hash file goes last, and every file is placed by rename.
+install_build() {
+  dir=$1 wrangler=$2 hash=$3 from=$4
+  bout=$dir/.sproutboat/build/sproutd
   mkdir -p "$bout" || die "cannot make $bout"
   place "$from/build.json" "$bout/build.json"
   place "$from/module.so" "$bout/module.so"
@@ -361,6 +371,10 @@ cmd_serve() {
   source changed is compiled first (with sproutd's own Bun), into PROJECT/.sproutboat/build/sproutd/. Apps compiled
   already (module.so, wrangler.jsonc, build.json) are served as they are.
   -w, --watch                    Recompile a project when its source changes; a failed compile keeps the last build serving.
+                                 A save while a project compiles stops that compile and starts again from the newest
+                                 source (other projects keep compiling; SPROUTD_WATCH_JOBS=N, 2, compile at once). Saves are
+                                 seen at once when inotifywait (inotify-tools, Linux, optional) is installed, else by polling
+                                 each second (SPROUTD_WATCH=poll polls even then: network folders send no events).
                                  Builds made for --watch link without optimisation (faster, slower code): a plain serve and
                                  sproutd build use the release link. SPROUTD_LINK_OPT=release|dev picks one either way
   --verbose                      With the daemon's --verbose (above): also print a line before each compile and the kit's notes
@@ -400,7 +414,8 @@ EOF
   parent=$$
   watch_loop "$parent" "$targets" &
   wpid=$!
-  trap 'kill "$wpid" 2>/dev/null || :' EXIT
+  # On the way out the loop stops its compiles and inotifywait (a moment), and this waits for that.
+  trap 'kill "$wpid" 2>/dev/null || :; wait "$wpid" 2>/dev/null || :' EXIT
   # The daemon runs beside this shell (not exec'd: the watch loop needs it), so a signal to this shell (kill PID, a service
   # manager's stop) is passed on to the daemon, which then stops as it does on its own.
   "$DAEMON" serve "$@" &
@@ -415,41 +430,224 @@ EOF
   exit "$code"
 }
 
-# The --watch loop: every second, the projects of every target (a folder's new projects included); a project whose
-# source hash differs from its build, and held still for a second (an editor's save is often several writes), is
-# compiled. A failed compile prints the error and leaves the last build serving, until the source changes again.
+# A short pause: a tenth of a second where sleep takes a fraction, else a second (NAPS pauses make one second).
+NAP=1 NAPS=1
+nap() { sleep "$NAP"; }
+
+# The pids below a process (its children, their children, ...), one per line. Nothing is signalled here.
+descendants_of() {
+  ps -A -o pid= -o ppid= 2>/dev/null | awk -v root="$1" '
+    { kids[$2] = kids[$2] " " $1 }
+    END {
+      head = 1; tail = 1; queue[1] = root
+      while (head <= tail) {
+        n = split(kids[queue[head]], k, " "); head++
+        for (i = 1; i <= n; i++) { queue[++tail] = k[i]; print k[i] }
+      }
+    }'
+}
+
+# stop_tree PID: stop a job the loop started, and what it started in turn (a compile is a tree: a subshell, Bun, Porffor,
+# Zig). Only the pid the loop recorded and what runs below it, never a process found by name. TERM first, so a compile's
+# own trap removes its work directory; anything still there after two seconds gets KILL.
+stop_tree() {
+  st_root=$1
+  st_tree=$(descendants_of "$st_root")
+  # shellcheck disable=SC2086 # pids, one per line
+  kill -TERM $st_tree "$st_root" 2>/dev/null || :
+  st_i=0 st_alive=1
+  while [ "$st_alive" = 1 ] && [ "$st_i" -lt 20 ]; do
+    st_alive=0
+    for st_p in $st_tree; do if kill -0 "$st_p" 2>/dev/null; then st_alive=1; fi; done
+    if [ "$st_alive" = 1 ]; then nap; st_i=$((st_i + 1)); fi
+  done
+  if [ "$st_alive" = 1 ]; then
+    for st_p in $st_tree; do kill -KILL "$st_p" 2>/dev/null || :; done
+  fi
+  kill -KILL "$st_root" 2>/dev/null || :
+  wait "$st_root" 2>/dev/null || :
+}
+
+# The watch loop's state, one directory: per project (named by the hash of its path) KEY.seen (the hash at the last look),
+# KEY.tried (a hash whose compile failed), and while a compile runs KEY.pid, KEY.hash (the hash it compiles), KEY.dir,
+# then KEY.from and KEY.done (its cache directory and exit status, written last, by the compile itself).
+
+# stop_job KEY: kill a project's compile, if one runs, and forget it.
+stop_job() {
+  if [ -f "$1.pid" ]; then stop_tree "$(cat "$1.pid")"; fi
+  rm -f "$1.pid" "$1.hash" "$1.dir" "$1.from" "$1.done" "$1.done.tmp"
+}
+
+# Stop what the loop started (the compiles, inotifywait) and remove its state.
+watch_cleanup() {
+  for f in "$state"/*.pid; do
+    [ -f "$f" ] || continue
+    stop_job "${f%.pid}"
+  done
+  if [ -n "$evpid" ]; then stop_tree "$evpid"; fi
+  rm -rf "$state"
+}
+
+# Wake the loop with inotifywait (inotify-tools, Linux) when it is installed: one process watches every target, minus what
+# the hash skips, and appends a line to EVENTS_LOG for each change. An event only wakes the loop; the hash decides.
+# Directories reached through symlinks are not watched (the hash follows them), so a slow poll runs as well.
+EVENTS=0 evpid=
+EVENTS_SKIP='(^|/)(\.git|node_modules|\.sproutboat|\.wrangler|\.sproutd)(/|$)'
+events_start() {
+  [ "${SPROUTD_WATCH:-}" = poll ] && return 0
+  command -v inotifywait >/dev/null 2>&1 || return 0
+  set --
+  IFS=$nl
+  for t in $targets; do
+    IFS=$IFS_SAVE
+    if [ -f "$t" ]; then t=$(dirname "$t"); fi
+    if [ -d "$t" ]; then set -- "$@" "$t"; fi
+    IFS=$nl
+  done
+  IFS=$IFS_SAVE
+  [ $# -gt 0 ] || return 0
+  : > "$state/ev.log"
+  ( inotifywait -m -r -q -e close_write -e create -e delete -e moved_to -e moved_from --exclude "$EVENTS_SKIP" --format x "$@" \
+      >> "$state/ev.log" 2> "$state/ev.err" || :
+    : > "$state/ev.dead" ) &
+  evpid=$!
+  EVENTS=1
+}
+
+# True, once, when inotifywait has stopped (a watch limit, say): from then on the loop polls.
+events_lost() {
+  [ "$EVENTS" = 1 ] && [ -e "$state/ev.dead" ] || return 1
+  EVENTS=0
+  why=$(head -n 1 "$state/ev.err" 2>/dev/null) || why=
+  say "sproutd: inotifywait stopped${why:+ ($why)}; watching by polling every second"
+}
+
+# Wait for the next look at the sources; sets settled=1 when an event woke it and no more came for ~0.3 s (the writes are
+# done). Polling (no inotifywait): a second, and a change must show in two looks in a row. With events: until one comes,
+# or POLL_S seconds, or one second while a change waits to settle or for a free compile slot. A finished compile also
+# ends the wait. Returns 1 when the daemon's shell is gone.
+wake_wait() {
+  settled=0
+  if events_lost; then return 0; fi
+  if [ "$EVENTS" = 1 ] && [ "$pending" = 0 ]; then limit=$((POLL_S * NAPS)); else limit=$NAPS; fi
+  w=0
+  while [ "$w" -lt "$limit" ]; do
+    kill -0 "$parent" 2>/dev/null || return 1
+    nap
+    w=$((w + 1))
+    if events_lost; then return 0; fi
+    if [ "$EVENTS" = 1 ] && [ -s "$state/ev.log" ]; then
+      q=0
+      while [ -s "$state/ev.log" ] && [ "$q" -lt 50 ]; do
+        : > "$state/ev.log"
+        nap; nap; nap
+        q=$((q + 1))
+      done
+      settled=1
+      return 0
+    fi
+    for f in "$state"/*.done; do [ -f "$f" ] && return 0; done
+  done
+  return 0
+}
+
+# watch_step DIR WRANGLER: look at one project. Its compile, when one runs, is the only thing that may put a build in
+# place, and only for the source it was started on: a compile that finished is swapped in if the source still hashes to
+# what it compiled, and dropped if not; one still running when the source changed is killed, and a new one starts from
+# the newest source once that has held still. A failed compile leaves the last build serving, until the source changes.
+watch_step() {
+  dir=$1 wrangler=$2
+  key=$state/$(printf '%s' "$dir" | sha_in)
+  hash=$(source_hash "$dir" "$KIT" "$wrangler" 2>/dev/null) || return 0
+  name=$(app_name "$dir")
+  if [ -f "$key.pid" ]; then
+    jhash=$(cat "$key.hash" 2>/dev/null) || jhash=
+    if [ -f "$key.done" ]; then
+      code=$(cat "$key.done" 2>/dev/null) || code=1
+      from=$(cat "$key.from" 2>/dev/null) || from=
+      wait "$(cat "$key.pid")" 2>/dev/null || :
+      rm -f "$key.pid" "$key.hash" "$key.dir" "$key.from" "$key.done" "$key.done.tmp"
+      nactive=$((nactive - 1))
+      if [ "$code" = 0 ] && [ -n "$from" ]; then
+        if [ "$hash" != "$jhash" ]; then
+          vsay "sproutd: $name changed again while it compiled; that build is dropped"
+        elif ( install_build "$dir" "$wrangler" "$hash" "$from" ); then
+          vsay "sproutd: $name rebuilt; the daemon swaps it in"
+        else
+          say "sproutd: $name still serves its last build"
+        fi
+      else
+        printf '%s\n' "$jhash" > "$key.tried"
+        say "sproutd: $name still serves its last build"
+      fi
+    elif [ "$hash" != "$jhash" ]; then
+      vsay "sproutd: $name changed while it compiled; starting again from the newest source"
+      stop_job "$key"
+      nactive=$((nactive - 1))
+    else
+      return 0
+    fi
+  fi
+  built=$(cat "$dir/.sproutboat/build/sproutd/source.sha256" 2>/dev/null) || built=
+  tried=$(cat "$key.tried" 2>/dev/null) || tried=
+  seen=$(cat "$key.seen" 2>/dev/null) || seen=
+  printf '%s\n' "$hash" > "$key.seen"
+  if [ "$hash" = "$built" ] || [ "$hash" = "$tried" ]; then return 0; fi
+  if [ "$settled" = 0 ] && [ "$hash" != "$seen" ]; then pending=1; return 0; fi
+  if [ "$nactive" -ge "$JOBS" ]; then pending=1; return 0; fi
+  vsay "sproutd: $name changed"
+  printf '%s\n' "$hash" > "$key.hash"
+  printf '%s\n' "$dir" > "$key.dir"
+  rm -f "$key.done" "$key.done.tmp" "$key.from"
+  (
+    set +e
+    from=$(compile_to_cache "$dir" "$wrangler" "$hash")
+    code=$?
+    printf '%s\n' "$from" > "$key.from"
+    printf '%s\n' "$code" > "$key.done.tmp" && mv -f "$key.done.tmp" "$key.done"
+  ) &
+  printf '%s\n' "$!" > "$key.pid"
+  nactive=$((nactive + 1))
+}
+
+# The --watch loop. It looks at the projects of every target (a folder's new projects included) when something may have
+# changed, and each project compiles in its own background job, at most JOBS at a time (SPROUTD_WATCH_JOBS, 2), so one
+# project's restarts never hold another's build back.
 watch_loop() {
   parent=$1 targets=$2
+  set +e
   state=$(mktemp -d "${TMPDIR:-/tmp}/sproutd-watch.XXXXXX") || exit 1
-  trap 'rm -rf "$state"' EXIT
+  trap watch_cleanup EXIT
   trap 'exit 0' TERM INT HUP
-  vsay "sproutd: watching the source for changes"
-  while kill -0 "$parent" 2>/dev/null; do
-    sleep 1
+  if sleep 0.1 2>/dev/null; then NAP=0.1 NAPS=10; fi
+  JOBS=${SPROUTD_WATCH_JOBS:-2}
+  POLL_S=${SPROUTD_WATCH_POLL_S:-5}
+  case $JOBS in '' | *[!0-9]* | 0) JOBS=2 ;; esac
+  case $POLL_S in '' | *[!0-9]* | 0) POLL_S=5 ;; esac
+  events_start
+  if [ "$EVENTS" = 1 ]; then vsay "sproutd: watching the source for changes (inotifywait)"; else vsay "sproutd: watching the source for changes"; fi
+  pending=0 settled=0 nactive=0
+  while :; do
+    pending=0
+    # A compile whose project is gone has no one to swap into.
+    for f in "$state"/*.pid; do
+      [ -f "$f" ] || continue
+      jdir=$(cat "${f%.pid}.dir" 2>/dev/null) || jdir=
+      if [ ! -d "$jdir" ]; then stop_job "${f%.pid}"; fi
+    done
+    nactive=0
+    for f in "$state"/*.pid; do if [ -f "$f" ]; then nactive=$((nactive + 1)); fi; done
     projects=
     IFS=$nl
     for t in $targets; do IFS=$IFS_SAVE; projects=$projects$(projects_of "$t" 2>/dev/null)$nl; IFS=$nl; done
     IFS=$IFS_SAVE
     while IFS="$(printf '\t')" read -r dir wrangler; do
       [ -n "$dir" ] || continue
-      key=$state/$(printf '%s' "$dir" | sha_in)
-      hash=$(source_hash "$dir" "$KIT" "$wrangler" 2>/dev/null) || continue
-      built=$(cat "$dir/.sproutboat/build/sproutd/source.sha256" 2>/dev/null) || built=
-      tried=$(cat "$key.tried" 2>/dev/null) || tried=
-      seen=$(cat "$key.seen" 2>/dev/null) || seen=
-      printf '%s\n' "$hash" > "$key.seen"
-      if [ "$hash" = "$built" ] || [ "$hash" = "$tried" ]; then continue; fi
-      [ "$hash" = "$seen" ] || continue
-      printf '%s\n' "$hash" > "$key.tried"
-      vsay "sproutd: $(app_name "$dir") changed"
-      if ( ensure_built "$dir" "$wrangler" ); then
-        vsay "sproutd: $(app_name "$dir") rebuilt; the daemon swaps it in"
-      else
-        say "sproutd: $(app_name "$dir") still serves its last build"
-      fi
+      watch_step "$dir" "$wrangler"
     done <<EOF
 $projects
 EOF
+    wake_wait || break
   done
 }
 

@@ -26,6 +26,12 @@ const extra = path.join(dir, "src/extra.js");
 const src = fs.readFileSync(path.join(dir, "src/index.js"), "utf8") + (fs.existsSync(extra) ? fs.readFileSync(extra, "utf8") : "");
 fs.appendFileSync(process.env.KIT_LOG + ".env", (process.env.SPROUTD_LINK_OPT ?? "-") + "\\n");
 fs.appendFileSync(process.env.KIT_LOG, w + "\\n");
+// A controllable compile: it logs its pid and the source it read, then waits as long as KIT_LOG.delay[.NAME] says (seconds).
+const name = path.basename(dir);
+fs.appendFileSync(process.env.KIT_LOG + ".starts", process.pid + " " + name + " " + src + "\\n");
+for (const d of [process.env.KIT_LOG + ".delay." + name, process.env.KIT_LOG + ".delay"]) {
+  if (fs.existsSync(d)) { Bun.sleepSync(Number(fs.readFileSync(d, "utf8")) * 1000); break; }
+}
 fs.writeFileSync(process.env.KIT_LOG + ".cache", a.includes("--cache") ? a[a.indexOf("--cache") + 1] : "");
 if (src.includes("BROKEN")) {
   console.error(JSON.stringify({ reason: "the app did not compile:\\nsrc/index.js:3:7: unexpected token", field: "compile" }));
@@ -35,6 +41,7 @@ fs.mkdirSync(o, { recursive: true });
 fs.writeFileSync(o + "/module.so", "module of " + src);
 fs.writeFileSync(o + "/build.json", JSON.stringify({ wrangler: path.basename(w) }));
 fs.copyFileSync(w, o + "/wrangler.jsonc");
+fs.appendFileSync(process.env.KIT_LOG + ".finished", name + " " + src + "\\n");
 console.error("compatibility_date: not set: using 2026-11-22");
 console.log("{}");
 `;
@@ -55,7 +62,9 @@ function layout(privateBun = true, pathBun: string | null = null) {
   mkdirSync(join(dir, "bin"));
   mkdirSync(join(dir, "tools"));
   mkdirSync(join(dir, "home"));
-  writeFileSync(join(ver, "daemon/bin/sproutd"), readFileSync(script));
+  // TEST_SH=/bin/dash runs the front command under another shell (the Linux /bin/sh); the default is its own #!/bin/sh.
+  const text = readFileSync(script, "utf8");
+  writeFileSync(join(ver, "daemon/bin/sproutd"), process.env.TEST_SH ? text.replace(/^#!.*\n/, `#!${process.env.TEST_SH}\n`) : text);
   chmodSync(join(ver, "daemon/bin/sproutd"), 0o755);
   writeFileSync(join(ver, "daemon/sproutd"), `#!/bin/sh\necho "DAEMON $(basename "$0") $*"\n`);
   chmodSync(join(ver, "daemon/sproutd"), 0o755);
@@ -661,3 +670,308 @@ test("--watch builds link for speed (SPROUTD_LINK_OPT=dev); serve and build keep
   expect(bad.code).toBe(1);
   expect(bad.err).toContain("SPROUTD_LINK_OPT=fast");
 });
+
+// ---------------------------------------------------------------------------------------------------------------------
+// serve --watch: cancel and restart. The stub kit waits as long as KIT_LOG.delay[.NAME] says and logs the pid and the
+// source it read (KIT_LOG.starts), and, when it gets to the end, KIT_LOG.finished: a killed compile never gets there.
+// ---------------------------------------------------------------------------------------------------------------------
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+async function waitFor(what: string, cond: () => boolean, ms = 15_000, each?: () => void) {
+  const end = Date.now() + ms;
+  while (Date.now() < end) {
+    each?.();
+    if (cond()) return;
+    await sleep(20);
+  }
+  throw new Error(`timed out waiting for ${what}`);
+}
+const alive = (pid: number) => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+};
+const starts = (l: ReturnType<typeof layout>) =>
+  (existsSync(l.log + ".starts") ? readFileSync(l.log + ".starts", "utf8").split("\n").filter(Boolean) : []).map((line) => {
+    const [pid, name, ...src] = line.split(" ");
+    return { pid: Number(pid), name, src: src.join(" ") };
+  });
+const finished = (l: ReturnType<typeof layout>) => (existsSync(l.log + ".finished") ? readFileSync(l.log + ".finished", "utf8").split("\n").filter(Boolean) : []);
+const setDelay = (l: ReturnType<typeof layout>, seconds: number, name?: string) => writeFileSync(`${l.log}.delay${name ? "." + name : ""}`, String(seconds));
+const readModule = (p: string) => {
+  try {
+    return readFileSync(join(p, ".sproutboat/build/sproutd/module.so"), "utf8");
+  } catch {
+    return "";
+  }
+};
+const cacheEntries = (l: ReturnType<typeof layout>) => {
+  try {
+    return readdirSync(join(l.dir, "home/.cache/sproutd/apps")).sort();
+  } catch {
+    return [];
+  }
+};
+const lingering = (l: ReturnType<typeof layout>) => readdirSync(l.dir).filter((f) => f.startsWith("sproutd-watch."));
+
+/** serve --watch with a stub daemon that stays up until l.dir/stop exists, and touches l.dir/up when it starts. */
+function session(l: ReturnType<typeof layout>, targets: string[], extraEnv: Record<string, string> = {}) {
+  const daemon = join(l.dir, "share/sproutd/2026.12.10/daemon/sproutd");
+  writeFileSync(daemon, `#!/bin/sh\ntouch "${join(l.dir, "up")}"\nwhile [ ! -e "${join(l.dir, "stop")}" ]; do sleep 0.1; done\n`);
+  chmodSync(daemon, 0o755);
+  const p = Bun.spawn([join(l.dir, "bin/sproutd"), "serve", "--watch", ...targets], {
+    cwd: l.dir,
+    env: { PATH: `${join(l.dir, "tools")}:/usr/bin:/bin`, HOME: join(l.dir, "home"), KIT_LOG: l.log, TMPDIR: l.dir, SPROUTD_VERBOSE: "1", ...extraEnv },
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  let err = "";
+  void (async () => {
+    for await (const chunk of p.stderr) err += new TextDecoder().decode(chunk);
+  })();
+  return {
+    p,
+    err: () => err,
+    up: () => waitFor("the daemon to start", () => existsSync(join(l.dir, "up"))),
+    stop: async () => {
+      writeFileSync(join(l.dir, "stop"), "");
+      await p.exited;
+    },
+  };
+}
+const srcOf = (v: string) => `export default { fetch() { return new Response('${v}') } }`;
+const writeSrc = (p: string, v: string) => writeFileSync(join(p, "src/index.js"), srcOf(v));
+const moduleOf = (v: string) => `module of ${srcOf(v)}`;
+
+test("a save during a compile kills that compile and starts again from the newest source; the stale build is never served", async () => {
+  const l = layout();
+  const p = project(l.dir, "visits", srcOf("v1"));
+  const s = session(l, ["./visits"], { SPROUTD_WATCH: "poll" });
+  await s.up();
+  expect(readModule(p)).toBe(moduleOf("v1"));
+  setDelay(l, 4);
+  const seen = new Set<string>();
+  const sample = () => seen.add(readModule(p));
+  writeSrc(p, "v2");
+  await waitFor("the v2 compile to start", () => starts(l).some((c) => c.src === srcOf("v2")), 15_000, sample);
+  const stale = starts(l).find((c) => c.src === srcOf("v2"))!;
+  expect(alive(stale.pid)).toBe(true);
+  // Two more saves while it compiles; the next compiles do not wait.
+  setDelay(l, 0);
+  writeSrc(p, "v3");
+  await sleep(100);
+  writeSrc(p, "v4");
+  await waitFor("the final build", () => readModule(p) === moduleOf("v4"), 15_000, sample);
+  await waitFor("the kill", () => !alive(stale.pid), 5_000);
+  await s.stop();
+  // Only the sources that were in place when the loop looked were ever compiled, and the stale one never finished.
+  expect(finished(l)).not.toContain(`visits ${srcOf("v2")}`);
+  expect([...seen].filter(Boolean).sort()).toEqual([moduleOf("v1"), moduleOf("v4")].sort());
+  expect(readFileSync(join(p, ".sproutboat/build/sproutd/source.sha256"), "utf8")).toHaveLength(65);
+  // No half-written build and no work directory left in the cache: only the two finished builds (v1 and v4).
+  const cache = cacheEntries(l);
+  expect(cache.filter((e) => e.startsWith(".compile."))).toEqual([]);
+  expect(cache.filter((e) => e.startsWith("visits-"))).toHaveLength(2);
+  for (const e of cache) expect(readFileSync(join(l.dir, "home/.cache/sproutd/apps", e, "module.so"), "utf8")).toMatch(/^module of /);
+  expect(s.err()).toContain("sproutd: visits changed while it compiled; starting again from the newest source");
+  expect(lingering(l)).toEqual([]);
+  for (const c of starts(l)) expect(alive(c.pid)).toBe(false);
+}, 60_000);
+
+test("a compile that finished on a source that has changed since is dropped, not swapped in", async () => {
+  const l = layout();
+  const p = project(l.dir, "visits", srcOf("v1"));
+  const s = session(l, ["./visits"], { SPROUTD_WATCH: "poll", SPROUTD_WATCH_POLL_S: "1" });
+  await s.up();
+  setDelay(l, 1);
+  const seen = new Set<string>();
+  const sample = () => seen.add(readModule(p));
+  writeSrc(p, "v2");
+  await waitFor("the v2 compile to start", () => starts(l).some((c) => c.src === srcOf("v2")), 15_000, sample);
+  // Change it again right after the compile read its source, and let that compile run to its end before the loop's next look
+  // can kill it: whichever way it goes, v2 is never in the build directory.
+  writeSrc(p, "v3");
+  await waitFor("the final build", () => readModule(p) === moduleOf("v3"), 20_000, sample);
+  await s.stop();
+  expect([...seen].filter(Boolean).sort()).toEqual([moduleOf("v1"), moduleOf("v3")].sort());
+}, 60_000);
+
+test("a failed compile keeps the last build serving, is not retried until the source changes, and a fix is built", async () => {
+  const l = layout();
+  const p = project(l.dir, "visits", srcOf("v1"));
+  const s = session(l, ["./visits"], { SPROUTD_WATCH: "poll" });
+  await s.up();
+  const before = readFileSync(join(p, ".sproutboat/build/sproutd/source.sha256"), "utf8");
+  writeFileSync(join(p, "src/index.js"), "BROKEN");
+  await waitFor("the failure", () => s.err().includes("sproutd: visits still serves its last build"));
+  expect(s.err()).toContain("sproutd: visits did not compile:");
+  expect(readModule(p)).toBe(moduleOf("v1"));
+  expect(readFileSync(join(p, ".sproutboat/build/sproutd/source.sha256"), "utf8")).toBe(before);
+  const n = starts(l).length;
+  await sleep(2500);
+  expect(starts(l)).toHaveLength(n); // the same broken source is not compiled again
+  expect(readModule(p)).toBe(moduleOf("v1"));
+  writeSrc(p, "v2");
+  await waitFor("the fix", () => readModule(p) === moduleOf("v2"));
+  await s.stop();
+}, 60_000);
+
+test("two projects: one restarts while the other still builds and swaps in", async () => {
+  const l = layout();
+  const a = project(join(l.dir, "apps"), "a", srcOf("a1"));
+  const b = project(join(l.dir, "apps"), "b", srcOf("b1"));
+  const s = session(l, ["./apps"], { SPROUTD_WATCH: "poll" });
+  await s.up();
+  setDelay(l, 6, "a");
+  const seen = new Set<string>();
+  const sample = () => seen.add(readModule(a));
+  writeSrc(a, "a2");
+  await waitFor("the a2 compile to start", () => starts(l).some((c) => c.src === srcOf("a2")), 15_000, sample);
+  const stale = starts(l).find((c) => c.src === srcOf("a2"))!;
+  // b changes while a compiles: b builds and swaps in, a is still compiling.
+  writeSrc(b, "b2");
+  await waitFor("b's build", () => readModule(b) === moduleOf("b2"), 15_000, sample);
+  expect(alive(stale.pid)).toBe(true);
+  expect(readModule(a)).toBe(moduleOf("a1"));
+  // a changes again: its compile is killed, the new one is quick, and b is untouched.
+  setDelay(l, 0, "a");
+  const bStarts = starts(l).filter((c) => c.name === "b").length;
+  writeSrc(a, "a3");
+  await waitFor("a's final build", () => readModule(a) === moduleOf("a3"), 15_000, sample);
+  await waitFor("the kill", () => !alive(stale.pid), 5_000);
+  await s.stop();
+  expect([...seen].filter(Boolean).sort()).toEqual([moduleOf("a1"), moduleOf("a3")].sort());
+  expect(finished(l)).not.toContain(`a ${srcOf("a2")}`);
+  expect(starts(l).filter((c) => c.name === "b")).toHaveLength(bStarts);
+  expect(readModule(b)).toBe(moduleOf("b2"));
+  expect(lingering(l)).toEqual([]);
+}, 60_000);
+
+test("with no inotifywait on PATH the loop polls, and the hash decides", async () => {
+  const l = layout();
+  const p = project(l.dir, "visits", srcOf("v1"));
+  // A PATH of the tools the script uses, without inotifywait, wherever the system keeps it.
+  const farm = join(l.dir, "farm");
+  mkdirSync(farm);
+  for (const tool of "sh find sort tr xargs sha256sum shasum cut cat mktemp date mkdir rm mv cp cmp ls basename dirname readlink sleep kill head tail wc grep ps awk sed touch pwd tee".split(" ")) {
+    const real = Bun.which(tool);
+    if (real) symlinkSync(real, join(farm, tool));
+  }
+  symlinkSync(join(l.dir, "tools"), join(farm, "t"));
+  expect(existsSync(join(farm, "inotifywait"))).toBe(false);
+  const s = session(l, ["./visits"], { PATH: `${join(l.dir, "tools")}:${farm}` });
+  await s.up();
+  expect(s.err()).toContain("sproutd: watching the source for changes\n"); // not "(inotifywait)"
+  const n = compiles(l);
+  writeFileSync(join(p, "README.md"), "x"); // a change is a change: it compiles
+  await waitFor("the rebuild", () => compiles(l) === n + 1);
+  await sleep(1500);
+  expect(compiles(l)).toBe(n + 1);
+  await s.stop();
+}, 60_000);
+
+/** A stand-in for inotifywait: logs its pid and arguments, and prints a line each time l.log.trigger appears. */
+function stubInotify(l: ReturnType<typeof layout>) {
+  const f = join(l.dir, "tools/inotifywait");
+  writeFileSync(f, `#!/bin/sh\necho "$$ $*" >> "$KIT_LOG.inotify"\nwhile :; do\n  if [ -e "$KIT_LOG.trigger" ]; then rm -f "$KIT_LOG.trigger"; echo x; fi\n  sleep 0.05\ndone\n`);
+  chmodSync(f, 0o755);
+}
+
+test("with inotifywait events wake the loop, the hash still decides, and the watch skips what the hash skips", async () => {
+  const l = layout();
+  stubInotify(l);
+  const p = project(l.dir, "visits", srcOf("v1"));
+  // Events only: the safety poll is an hour away.
+  const s = session(l, ["./visits"], { SPROUTD_WATCH_POLL_S: "3600" });
+  await s.up();
+  await waitFor("inotifywait", () => existsSync(l.log + ".inotify"));
+  const [pid, ...argv] = readFileSync(l.log + ".inotify", "utf8").trim().split(" ");
+  expect(argv).toContain("-r");
+  expect(argv).toContain("-m");
+  expect(argv[argv.length - 1]).toBe("./visits");
+  const skip = new RegExp(argv[argv.indexOf("--exclude") + 1]!);
+  for (const hidden of ["visits/.git/HEAD", "visits/node_modules/x/index.js", "visits/.sproutboat/build/sproutd/module.so", "visits/.wrangler/state/x", "visits/.sproutd/data", "visits/.git"]) {
+    expect(skip.test(hidden)).toBe(true);
+  }
+  for (const shown of ["visits/src/index.js", "visits/wrangler.jsonc", "visits/src/.gitignore", "visits/src/node_modules_shim.js", "visits/src/.wrangler.js"]) {
+    expect(skip.test(shown)).toBe(false);
+  }
+  expect(s.err()).toContain("(inotifywait)");
+  // A save with no event: nothing yet. (The poll is off.)
+  const n = compiles(l);
+  writeSrc(p, "v2");
+  await sleep(2000);
+  expect(compiles(l)).toBe(n);
+  // The event: the build follows in well under a poll's time.
+  writeFileSync(l.log + ".trigger", "");
+  await waitFor("the rebuild", () => readModule(p) === moduleOf("v2"), 5_000);
+  // An event with no change in the source compiles nothing.
+  writeFileSync(l.log + ".trigger", "");
+  await sleep(1000);
+  expect(compiles(l)).toBe(n + 1);
+  await s.stop();
+  expect(alive(Number(pid))).toBe(false);
+  expect(lingering(l)).toEqual([]);
+}, 60_000);
+
+test("with inotifywait, saves during a compile restart it too, and an inotifywait that stops falls back to polling", async () => {
+  const l = layout();
+  stubInotify(l);
+  const p = project(l.dir, "visits", srcOf("v1"));
+  const s = session(l, ["./visits"], { SPROUTD_WATCH_POLL_S: "3600" });
+  await s.up();
+  await waitFor("inotifywait", () => existsSync(l.log + ".inotify"));
+  const pid = Number(readFileSync(l.log + ".inotify", "utf8").split(" ")[0]);
+  setDelay(l, 4);
+  writeSrc(p, "v2");
+  writeFileSync(l.log + ".trigger", "");
+  await waitFor("the v2 compile to start", () => starts(l).some((c) => c.src === srcOf("v2")), 5_000);
+  const stale = starts(l).find((c) => c.src === srcOf("v2"))!;
+  setDelay(l, 0);
+  writeSrc(p, "v3");
+  writeFileSync(l.log + ".trigger", "");
+  await waitFor("the final build", () => readModule(p) === moduleOf("v3"), 8_000);
+  expect(alive(stale.pid)).toBe(false);
+  expect(finished(l)).not.toContain(`visits ${srcOf("v2")}`);
+  // inotifywait dies (the watch limit, say): the loop says so and polls from then on.
+  process.kill(pid, "SIGKILL");
+  writeSrc(p, "v4");
+  await waitFor("the fallback", () => s.err().includes("watching by polling every second") && readModule(p) === moduleOf("v4"), 20_000);
+  await s.stop();
+}, 60_000);
+
+test("stopping serve --watch (TERM) kills a compile in flight and inotifywait, and leaves no state behind", async () => {
+  const l = layout();
+  stubInotify(l);
+  const p = project(l.dir, "visits", srcOf("v1"));
+  const s = session(l, ["./visits"], { SPROUTD_WATCH_POLL_S: "3600" });
+  await s.up();
+  await waitFor("inotifywait", () => existsSync(l.log + ".inotify"));
+  const ino = Number(readFileSync(l.log + ".inotify", "utf8").split(" ")[0]);
+  setDelay(l, 60);
+  writeSrc(p, "v2");
+  writeFileSync(l.log + ".trigger", "");
+  await waitFor("the compile to start", () => starts(l).some((c) => c.src === srcOf("v2")), 5_000);
+  const compile = starts(l).find((c) => c.src === srcOf("v2"))!;
+  s.p.kill("SIGTERM");
+  await s.p.exited;
+  await waitFor("the children to be gone", () => !alive(compile.pid) && !alive(ino) && lingering(l).length === 0, 8_000);
+  expect(cacheEntries(l).filter((e) => e.startsWith(".compile."))).toEqual([]);
+  expect(readModule(p)).toBe(moduleOf("v1"));
+}, 60_000);
+
+test("with a real inotifywait, a save is built", async () => {
+  if (Bun.which("inotifywait") === null) return;
+  const l = layout();
+  const p = project(l.dir, "visits", srcOf("v1"));
+  const s = session(l, ["./visits"], { PATH: `${join(l.dir, "tools")}:${process.env.PATH}`, SPROUTD_WATCH_POLL_S: "3600" });
+  await s.up();
+  expect(s.err()).toContain("(inotifywait)");
+  await sleep(500);
+  writeSrc(p, "v2");
+  await waitFor("the rebuild", () => readModule(p) === moduleOf("v2"), 5_000);
+  await s.stop();
+}, 60_000);
