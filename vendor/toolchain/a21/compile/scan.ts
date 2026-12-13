@@ -14,6 +14,7 @@ import {
   writeFileSync,
   writeSync,
 } from "node:fs";
+import { availableParallelism } from "node:os";
 import { basename, join, relative, sep } from "node:path";
 import { createHash } from "node:crypto";
 import { gzipSync } from "node:zlib";
@@ -76,6 +77,8 @@ export interface ScanOptions {
   timeoutSeconds: number;
   /** Tell the compiler's JavaScriptCore how much RAM it may assume (`SPROUTD_COMPILE_RAM_MB`), so it collects earlier. */
   compileRamMb?: number;
+  /** CPUs the scan may use, for `SPROUTD_PORFFOR_FTL=auto`; the host's own (`hostUsableCpus()`) when not given. */
+  usableCpus?: number;
   environment: Readonly<Record<string, string | undefined>>;
   onRow?: (row: ScanRow) => void;
 }
@@ -156,6 +159,145 @@ function pythonRepr(items: readonly string[]): string {
 
 interface CompilerEnvironment {
   [name: string]: string;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// The Porffor child's JIT: FTL on or off (SPROUTD_PORFFOR_FTL=on|off|auto)
+// ---------------------------------------------------------------------------------------------------------------------
+//
+// The compiler is JavaScript running on Bun (JavaScriptCore). Its top JIT tier, FTL, spends about 1.5 s of CPU on
+// worker threads compiling the compiler's own hot code during one app compile. On a host with free cores that runs beside
+// the main thread and costs no wall time. On a host that delivers about one CPU however many it lists, the FTL threads
+// compete with the main thread: measured on a 4-vCPU guest with heavy steal, `BUN_JSC_useFTLJIT=0` took a cold compile of
+// the shared prelude from 6.05 s to 5.05 s (paired runs 1.0 to 1.6 s faster) with byte-identical output, and made no
+// difference on an M1 with real cores. So the setting is:
+//   off   FTL off in the Porffor child (BUN_JSC_useFTLJIT=0), whatever the host
+//   on    FTL on, Bun's default: what every release did before this setting
+//   auto  FTL off only when this process can use at most one CPU (see `usableCpus`); in every other case, and whenever
+//         that cannot be read, FTL stays on. This is the default.
+// The variable goes into the Porffor child's environment only (the child gets a clean one: PATH, TMPDIR and the
+// `SB_*`/`BUN_JSC_*` entries below), never into the daemon, the bundler or the link. A host that merely looks like one CPU
+// (a VM with steal and no quota) cannot be told from a real one inside the guest, so `auto` leaves it alone: set `off` there.
+
+export type PorfforFtl = "on" | "off" | "auto";
+
+/** `SPROUTD_PORFFOR_FTL`: unset, empty or anything but on/off is `auto`. */
+export function parsePorfforFtl(value: string | undefined): PorfforFtl {
+  const v = (value ?? "").trim().toLowerCase();
+  return v === "on" || v === "off" ? v : "auto";
+}
+
+/**
+ * The CPU quota that applies to this process's cgroup or any above it, in CPUs (cgroup v2 `cpu.max` "<quota> <period>",
+ * else v1 `cpu.cfs_quota_us` / `cpu.cfs_period_us`; the lowest wins), or undefined when there is none or it cannot be read.
+ * `procCgroup` and `root` are parameters so a test can stand in for /proc/self/cgroup and /sys/fs/cgroup.
+ */
+export function cgroupCpuQuota(procCgroup = "/proc/self/cgroup", root = "/sys/fs/cgroup"): number | undefined {
+  let lines: string[];
+  try {
+    lines = readFileSync(procCgroup, "utf8").split("\n");
+  } catch {
+    return undefined;
+  }
+  let lowest: number | undefined;
+  const take = (cpus: number): void => {
+    if (Number.isFinite(cpus) && cpus > 0 && (lowest === undefined || cpus < lowest)) lowest = cpus;
+  };
+  const read = (file: string): string[] | undefined => {
+    try {
+      return readFileSync(file, "utf8").trim().split(/\s+/);
+    } catch {
+      return undefined;
+    }
+  };
+  for (const line of lines) {
+    const [id, controllers, ...rest] = line.split(":");
+    if (id === undefined || controllers === undefined) continue;
+    let path = rest.join(":");
+    const v2 = id === "0" && controllers === "";
+    const v1 = controllers.split(",").includes("cpu");
+    if (!v2 && !v1) continue;
+    const base = v2 ? root : join(root, "cpu");
+    // The limit of a parent holds for its children: walk from the process's cgroup up to the mount.
+    for (;;) {
+      if (v2) {
+        const [quota, period] = read(join(base, path, "cpu.max")) ?? [];
+        if (quota !== undefined && /^\d+$/.test(quota)) take(Number(quota) / Number(period ?? 100000));
+      } else {
+        const quota = read(join(base, path, "cpu.cfs_quota_us"))?.[0];
+        const period = read(join(base, path, "cpu.cfs_period_us"))?.[0] ?? "100000";
+        if (quota !== undefined && /^\d+$/.test(quota)) take(Number(quota) / Number(period));
+      }
+      if (path === "" || path === "/") break;
+      path = path.slice(0, path.lastIndexOf("/"));
+    }
+  }
+  return lowest;
+}
+
+/**
+ * How many CPUs this process can use: the lower of the affinity count (`affinityCpus`: sched_getaffinity, which a cpuset
+ * cgroup narrows too) and the cgroup CPU quota, which stays fractional (a quota of 1.5 CPUs is 1.5, not the 1 that
+ * `availableParallelism` rounds it to). Undefined when neither number exists. Steal on a shared VM is not visible from
+ * here and is not counted.
+ */
+export function usableCpus(affinity: number | undefined, quota: number | undefined): number | undefined {
+  const counts = [affinity, quota].filter((n): n is number => n !== undefined && Number.isFinite(n) && n > 0);
+  return counts.length === 0 ? undefined : Math.min(...counts);
+}
+
+/** The number of CPUs in a kernel CPU list ("0-3,6"), or undefined for text that is not one. */
+export function cpuListCount(list: string): number | undefined {
+  let count = 0;
+  for (const part of list.trim().split(",")) {
+    const m = /^(\d+)(?:-(\d+))?$/.exec(part.trim());
+    if (m === null) return undefined;
+    const low = Number(m[1]);
+    const high = m[2] === undefined ? low : Number(m[2]);
+    if (high < low) return undefined;
+    count += high - low + 1;
+  }
+  return count > 0 ? count : undefined;
+}
+
+/**
+ * The CPUs this process may run on: `Cpus_allowed_list` of /proc/self/status on Linux (sched_getaffinity, cpuset
+ * cgroups included), else `availableParallelism` (macOS and others, where it is the core count). `status` is a parameter so
+ * a test can stand in for the file.
+ */
+export function affinityCpus(status = "/proc/self/status"): number | undefined {
+  try {
+    const list = /^Cpus_allowed_list:\s*(.+)$/m.exec(readFileSync(status, "utf8"))?.[1];
+    const count = list === undefined ? undefined : cpuListCount(list);
+    if (count !== undefined) return count;
+  } catch {
+    // no /proc: fall through
+  }
+  try {
+    return availableParallelism();
+  } catch {
+    return undefined;
+  }
+}
+
+/** `usableCpus` for this host: its affinity count and the quota of this process's cgroup. */
+export function hostUsableCpus(): number | undefined {
+  return usableCpus(affinityCpus(), cgroupCpuQuota());
+}
+
+/** Whether the Porffor child runs with FTL off: `off` always, `on` never, `auto` when at most one CPU is usable. */
+export function porfforFtlOff(setting: PorfforFtl, cpus: number | undefined): boolean {
+  if (setting === "off") return true;
+  if (setting === "on") return false;
+  return cpus !== undefined && cpus <= 1;
+}
+
+/** The JIT settings for the Porffor child's environment, from the daemon's own: nothing, or `BUN_JSC_useFTLJIT=0`. */
+export function porfforJitEnv(
+  environment: Readonly<Record<string, string | undefined>>,
+  cpus: number | undefined,
+): Record<string, string> {
+  return porfforFtlOff(parsePorfforFtl(environment.SPROUTD_PORFFOR_FTL), cpus) ? { BUN_JSC_useFTLJIT: "0" } : {};
 }
 
 interface CompileOutcome {
@@ -259,6 +401,8 @@ export async function scanPrograms(options: ScanOptions): Promise<{ rows: ScanRo
   const templateWorker = readFileSync(join(frozen, "app-0/worker.js"), "utf8");
   if (templateWorker.split(ANCHOR).length !== 2)
     throw new Error("the template worker has no single /runtime-init anchor");
+  // Read once per scan: the host's CPUs do not change between its apps.
+  const jitEnv = porfforJitEnv(options.environment, options.usableCpus ?? hostUsableCpus());
   const compilerEnv = (app: string): CompilerEnvironment => {
     const env: CompilerEnvironment = {};
     for (const name of ["PATH", "TMPDIR"]) {
@@ -269,6 +413,7 @@ export async function scanPrograms(options: ScanOptions): Promise<{ rows: ScanRo
     if (Array.isArray(expected.pinnedGlobals)) env.SB_GLOBALS_PIN = pythonJson(expected.pinnedGlobals);
     if (options.compileRamMb !== undefined && options.compileRamMb > 0)
       env.BUN_JSC_forceRAMSize = String(options.compileRamMb * 1048576);
+    Object.assign(env, jitEnv);
     return env;
   };
   const bun = Bun.which(options.bun, { PATH: options.environment.PATH ?? "" }) ?? options.bun;

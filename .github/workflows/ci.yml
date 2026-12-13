@@ -110,6 +110,9 @@ jobs:
       # and what the packer takes out of a generation. No build output needed.
       - name: The compile kit
         run: bun test test/kit.test.ts
+      # The Porffor child's JIT setting (SPROUTD_PORFFOR_FTL) and the one-CPU rule behind its default.
+      - name: The Porffor JIT setting
+        run: bun test test/compile-ftl.test.ts
       # The front command (scripts/sproutd, bin/sproutd in the release) and the installer: POSIX sh, lint-clean, and
       # their unit tests (stub daemon, stub kit, stub bun). shellcheck is on GitHub's Ubuntu images.
       - name: The front command and the installer
