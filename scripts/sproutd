@@ -14,8 +14,11 @@
 # A compiled project keeps its build in PROJECT/.sproutboat/build/sproutd/ (module.so, build.json and source.sha256, the
 # hash of the source it was compiled from), where the daemon looks for it and watches it. Builds are also kept by that
 # hash in ${XDG_CACHE_HOME:-~/.cache}/sproutd/apps/, so a start with unchanged source compiles nothing. The hash covers the
-# kit, the wrangler file, every file of the project (see source_hash) and what else shapes the module: SPROUTD_TARGET,
-# SPROUTD_LINK_SPLIT_KB, and the Bun when it is not sproutd's own.
+# kit, the wrangler file, every file of the project (see source_hash) and what else shapes the module: SPROUTD_LINK_OPT,
+# SPROUTD_TARGET, SPROUTD_LINK_SPLIT_KB, and the Bun when it is not sproutd's own.
+#
+# SPROUTD_LINK_OPT=release|dev: how the app module is linked. release (the default) is -O3. dev is -O0 without UBSan:
+# serve --watch sets it, for a faster rebuild after each save (the module is larger and slower, and recurses less deep).
 #
 # The real daemon is the `sproutd` beside this script's directory (it must be run under the name `sproutd`), and the
 # compile kit is the release's kit directory. SPROUTD_DAEMON and SPROUTD_KIT override both. A compile runs on sproutd's
@@ -91,7 +94,7 @@ toml_refusal() {
 }
 
 # The hash a build is kept under: the kit (its manifest names every kit file by SHA-256), which wrangler file the build is
-# for, what else shapes the module (SPROUTD_TARGET, SPROUTD_LINK_SPLIT_KB, and the Bun when it is not
+# for, what else shapes the module (the link level, SPROUTD_TARGET, SPROUTD_LINK_SPLIT_KB, and the Bun when it is not
 # sproutd's own), and every file of the project by path and content (symlinks followed: a linked-in source is source),
 # except what the daemon reads at serve time or writes itself (.dev.vars, secrets.env, .wrangler/, .sproutboat/, and
 # .sproutd/, the state directory of an earlier sproutd), a build kept inside the project (sproutd build --out DIR/dist),
@@ -112,6 +115,7 @@ source_hash() {
     printf 'sproutd-build %s\n' "$HASH_FORMAT"
     printf 'kit %s\n' "$(sha_in < "$kit/manifest.json")"
     printf 'wrangler %s\n' "$(basename "$wrangler")"
+    printf 'link %s\n' "${SPROUTD_LINK_OPT:-release}"
     printf 'target %s\n' "${SPROUTD_TARGET:-}"
     printf 'split %s\n' "${SPROUTD_LINK_SPLIT_KB:-}"
     printf 'bun %s\n' "$BUN_ID"
@@ -135,6 +139,10 @@ USE_SYSTEM_BUN=${SPROUTD_USE_SYSTEM_BUN:-0}
 BUN_ID=own
 EXCLUDE=
 set_build_mode() {
+  case ${SPROUTD_LINK_OPT:-release} in
+    release | dev) ;;
+    *) die "SPROUTD_LINK_OPT=$SPROUTD_LINK_OPT: expected release (the default) or dev" ;;
+  esac
   b=${SPROUTD_BUN:-}
   if [ -z "$b" ] && [ "$USE_SYSTEM_BUN" = 1 ]; then b=$(command -v bun 2>/dev/null) || b=; fi
   if [ -n "$b" ]; then BUN_ID=$("$b" --version 2>/dev/null) || BUN_ID=unknown; fi
@@ -350,13 +358,17 @@ cmd_serve() {
   TARGET may also be a project (its wrangler.jsonc or wrangler.json, and its source) or a folder of projects: each one whose
   source changed is compiled first (with sproutd's own Bun), into PROJECT/.sproutboat/build/sproutd/. Apps compiled
   already (module.so, wrangler.jsonc, build.json) are served as they are.
-  -w, --watch                    Recompile a project when its source changes; a failed compile keeps the last build serving
+  -w, --watch                    Recompile a project when its source changes; a failed compile keeps the last build serving.
+                                 Builds made for --watch link without optimisation (faster, slower code): a plain serve and
+                                 sproutd build use the release link. SPROUTD_LINK_OPT=release|dev picks one either way
   --verbose                      With the daemon's --verbose (above): also print a line before each compile and the kit's notes
   --use-system-bun               Compile with the bun on PATH (Bun $BUN_MIN or later) instead of sproutd's own
   sproutd build TARGET [--out DIR]   Compile only; with --out, DIR gets the compiled app (a folder of projects: DIR/NAME each)"
     exit 0
   fi
 
+  # --watch is the edit-and-reload loop: its builds link for speed (-O0). A plain serve, and build, keep the release link.
+  if [ "$watch" = 1 ] && [ -z "${SPROUTD_LINK_OPT:-}" ]; then SPROUTD_LINK_OPT=dev; export SPROUTD_LINK_OPT; fi
   set_build_mode
 
   projects=

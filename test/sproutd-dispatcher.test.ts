@@ -24,6 +24,7 @@ const dir = path.dirname(w);
 // The module is the source, plus a linked-in file when there is one (src/extra.js, which may be a symlink out of the project).
 const extra = path.join(dir, "src/extra.js");
 const src = fs.readFileSync(path.join(dir, "src/index.js"), "utf8") + (fs.existsSync(extra) ? fs.readFileSync(extra, "utf8") : "");
+fs.appendFileSync(process.env.KIT_LOG + ".env", (process.env.SPROUTD_LINK_OPT ?? "-") + "\\n");
 fs.appendFileSync(process.env.KIT_LOG, w + "\\n");
 fs.writeFileSync(process.env.KIT_LOG + ".cache", a.includes("--cache") ? a[a.indexOf("--cache") + 1] : "");
 if (src.includes("BROKEN")) {
@@ -479,6 +480,8 @@ test("--help is the daemon's own text, passed through; the front command adds it
 
 // ---- what the build hash covers (scripts/sproutd source_hash) ----
 
+const logLines = (file: string) => (existsSync(file) ? readFileSync(file, "utf8").split("\n").filter(Boolean) : []);
+
 test("a linked-in source is source: a symlinked file's and a symlinked folder's content are hashed", () => {
   const l = layout();
   const p = project(l.dir, "visits");
@@ -555,4 +558,26 @@ test("the state directory of an earlier sproutd (PROJECT/.sproutd) is not source
   writeFileSync(join(p, ".sproutd/data/db"), "x");
   expect(run(l, ["serve", "./visits"]).err).toBe("");
   expect(compiles(l)).toBe(1);
+});
+
+test("--watch builds link for speed (SPROUTD_LINK_OPT=dev); serve and build keep the release link, and the two never share a build", () => {
+  const l = layout();
+  const p = project(l.dir, "visits");
+  const daemon = join(l.dir, "share/sproutd/2026.12.10/daemon/sproutd");
+  writeFileSync(daemon, `#!/bin/sh\necho "DAEMON $(basename "$0") $*"\n`);
+  chmodSync(daemon, 0o755);
+  expect(run(l, ["serve", "./visits"]).code).toBe(0);
+  expect(run(l, ["serve", "--watch", "./visits"]).err).toMatch(COMPILED("visits")); // a dev build: not the release build
+  expect(run(l, ["serve", "--watch", "./visits"]).err).toBe(""); // and then it is up to date
+  // build is a release build: the same hash as the first serve, so it takes that build from the cache.
+  expect(run(l, ["build", "./visits", "--out", "./release/visits"]).err).toContain("sproutd: visits -> ");
+  expect(logLines(l.log + ".env")).toEqual(["-", "dev"]); // the release build sets no link level: the kit's default (-O3) stands
+  expect(compiles(l)).toBe(2);
+  expect(readFileSync(join(l.dir, "release/visits/module.so"), "utf8")).toContain("module of");
+  expect(readdirSync(join(p, ".sproutboat/build/sproutd")).sort()).toEqual(["build.json", "module.so", "source.sha256"]);
+  // An explicit level wins, and an unknown one is refused before anything compiles.
+  expect(run(l, ["serve", "--watch", "./visits"], { SPROUTD_LINK_OPT: "release" }).err).toBe("");
+  const bad = run(l, ["serve", "./visits"], { SPROUTD_LINK_OPT: "fast" });
+  expect(bad.code).toBe(1);
+  expect(bad.err).toContain("SPROUTD_LINK_OPT=fast");
 });

@@ -10,6 +10,13 @@ const root=resolve(process.argv[2]),out=join(root,"native-host"),zig=await ensur
 const commands:string[][]=[],buildMs:number[]=[];
 const count=JSON.parse(readFileSync(join(root,"manifest.json"),"utf8")).appFunctionCounts.length;
 const bear=await bearssl();
+// Optimisation level of the app module. Default: release (-O3), byte-identical to before. SPROUTD_LINK_OPT=dev links for a quick
+// edit-and-reload loop (sproutd serve --watch): -O0, and no UBSan (zig cc turns it on at -O0). The module is 2x larger and
+// slower, and recurses to a shallower depth (about 5,000 frames are fine, 20,000 are not); it is never what ships.
+const level=process.env.SPROUTD_LINK_OPT||"release";
+const OPTS:Record<string,string[]>={release:["-O3"],dev:["-O0","-fno-sanitize=undefined"]};
+const OPT=OPTS[level];
+if(!OPT)throw new Error(`SPROUTD_LINK_OPT=${level}: expected release or dev`);
 const isAppUnit=(f:string)=>f.endsWith(".c")&&(f.startsWith("worker.js.")||f.startsWith("node_modules"));
 // Independent compiles; a few at once keeps 1,000-app builds to minutes.
 const build=async(i:number)=>{
@@ -18,10 +25,10 @@ const build=async(i:number)=>{
  const binary=join(out,`app-${i}.so`);rmSync(binary,{force:true});
  // Hidden visibility, no unwind tables and a GNU hash: the module exports sprout_app_v1 only (its
  // functions are reached through the descriptor and the runtime's merged thunk table).
- const command=[zig,"cc","-target",TARGET,"-O3","-fPIC","-shared","-s","-ffp-contract=off","-fno-unwind-tables","-fno-asynchronous-unwind-tables","-fvisibility=hidden","-Wno-unused-function","-I",join(bear,"inc"),"-Wl,-Bsymbolic","-Wl,--hash-style=gnu",...units.map(f=>join(c,f)),join(c,"app-module.c"),"-lm","-o",binary];
+ const command=[zig,"cc","-target",TARGET,...OPT,"-fPIC","-shared","-s","-ffp-contract=off","-fno-unwind-tables","-fno-asynchronous-unwind-tables","-fvisibility=hidden","-Wno-unused-function","-I",join(bear,"inc"),"-Wl,-Bsymbolic","-Wl,--hash-style=gnu",...units.map(f=>join(c,f)),join(c,"app-module.c"),"-lm","-o",binary];
  const started=performance.now();
  // One command unless SPROUTD_LINK_SPLIT_KB splits a big app unit (build/link-app.ts).
- const ran=await linkApp({single:command,zig,cflags:["-target",TARGET,"-O3","-fPIC","-s","-ffp-contract=off","-fno-unwind-tables","-fno-asynchronous-unwind-tables","-fvisibility=hidden","-Wno-unused-function","-I",join(bear,"inc")],linkflags:["-target",TARGET,"-O3","-shared","-s","-Wl,-Bsymbolic","-Wl,--hash-style=gnu"],units:units.map(f=>join(c,f)),appModule:join(c,"app-module.c"),cDir:c,scratch:join(out,`app-${i}-parts`),binary,stdoutFile:join(out,`app-${i}-build.log`),stderrFile:join(out,`app-${i}-build.err`)});
+ const ran=await linkApp({single:command,zig,cflags:["-target",TARGET,...OPT,"-fPIC","-s","-ffp-contract=off","-fno-unwind-tables","-fno-asynchronous-unwind-tables","-fvisibility=hidden","-Wno-unused-function","-I",join(bear,"inc")],linkflags:["-target",TARGET,...OPT,"-shared","-s","-Wl,-Bsymbolic","-Wl,--hash-style=gnu"],units:units.map(f=>join(c,f)),appModule:join(c,"app-module.c"),cDir:c,scratch:join(out,`app-${i}-parts`),binary,stdoutFile:join(out,`app-${i}-build.log`),stderrFile:join(out,`app-${i}-build.err`)});
  commands[i]=ran[ran.length-1];
  buildMs[i]=Math.round(performance.now()-started);
 };
