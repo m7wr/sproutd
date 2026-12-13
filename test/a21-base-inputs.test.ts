@@ -36,7 +36,7 @@ test("the patched Porffor pin is the alpha 26 manifest the toolchain vendors", (
 
 test("the patched Porffor tarball downloads from the public packages repo at a pinned commit", () => {
   expect(PORFFOR.url).toBe(
-    "https://raw.githubusercontent.com/sproutboat/packages/d029ac467a2b4be40eda69a55d349b4f0587229c/packages/toolchain/vendor/porffor-patched.tar.gz",
+    "https://raw.githubusercontent.com/sproutboat/packages/f649e0664622e92178efe65027d66548830d0c71/packages/toolchain/vendor/porffor-patched.tar.gz",
   );
 });
 

@@ -196,6 +196,11 @@ jobs:
         run: bun test/app-copies-smoke.ts out/ci/generation/native-host
       - name: sproutd serve smoke
         run: bun test/sproutd-serve-smoke.ts out/ci/generation/native-host
+      # A queue consumer on a class default export (WorkerEntrypoint) and one on an object, each compiled with the kit and served.
+      # The kit links x86-64 modules only, which the arm64 leg cannot serve.
+      - name: Queue consumer on a class export
+        if: runner.arch == 'X64'
+        run: bun test/queue-class-smoke.ts out/ci/generation
       - name: Signals smoke
         run: bun test/term-signals-smoke.ts out/ci/generation/native-host
       - name: Build-lever gate

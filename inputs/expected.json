@@ -1,9 +1,9 @@
 {
-  "note": "Generation e29b8dc0, promoted 2026-12-09 from sproutboat/packages a02f76e; history in inputs/PROVENANCE.md.",
+  "note": "Generation 9ce9a348: queue delivery to a class export, from sproutboat/packages #365 (previous generation e29b8dc0, promoted 2026-12-09 from a02f76e); history in inputs/PROVENANCE.md.",
   "generation": {
-    "abi": "e29b8dc079e61c738d1cf95e9d1f9606462f38e94688e92b5985e817c5761347",
-    "module-a.so": "47998f05f0b98e90f0f5ca609714ca30b649e2ce09e9f45202d1d4860bd8ded9",
-    "libsprout-native.so": "d7bc4a53bfa6875a99443af32f66b8a43d6ad52121f67581036157445cd56196",
+    "abi": "9ce9a3482ec702722d7f6c0e9b0af7b4ba3e5a329ddcce137b8df8b633bef637",
+    "module-a.so": "03b65ac11e2c02fd3624ff821854a4453d99bfbc0bb144d82d84c9d202659688",
+    "libsprout-native.so": "ffdf4d8468aa8ac4345db89321a606b522fc27fa45adb5ca599790f72b21bc39",
     "native-host": "8c6da6e8dde317fc92a1bd182f074099e385e6cbbd4e6ee3124829cf2408fc25"
   },
   "native-host-open": "2a1db91fd93c9e8d57df8658513c21c6ba3bc3086620ea7ff6866e4e6b5f16d6"

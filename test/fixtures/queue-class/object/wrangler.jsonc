@@ -1,0 +1,10 @@
+{
+  "name": "object",
+  "main": "worker.js",
+  "compatibility_date": "2026-11-18",
+  "kv_namespaces": [{ "binding": "KV", "id": "kv-object" }],
+  "queues": {
+    "producers": [{ "binding": "JOBS", "queue": "jobs" }],
+    "consumers": [{ "queue": "jobs", "max_batch_size": 5, "max_batch_timeout": 1 }]
+  }
+}

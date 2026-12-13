@@ -8415,7 +8415,8 @@ async function __sbQueuePass(handlers, queues) {
       : null;
     let result;
     try {
-      result = __sbRunQueueBatch(handlers, { queue: name, messages, metadata }, ctx);
+      // A class export (WorkerEntrypoint) keeps queue() on its prototype: call it on an instance, as the broker and cron paths do.
+      result = __sbRunQueueBatch(__sbReceiver(handlers, ctx), { queue: name, messages, metadata }, ctx);
       if (result && __sbIsFn(result.then)) result = await result;
       if (__sbTasks.length) await __sbDrainWaitUntil(__sbTasks);
     } finally {
