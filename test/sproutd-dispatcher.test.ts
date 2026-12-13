@@ -37,7 +37,17 @@ for (const m of src.matchAll(/^import "([^"]+)";/gm)) {
   const real = fs.realpathSync(file);
   if (!real.startsWith(fs.realpathSync(dir) + path.sep)) outside.push(real);
 }
-const inputs = [...new Set(outside)].sort().map((p) => require("crypto").createHash("sha256").update(fs.readFileSync(p)).digest("hex") + "  " + p + "\\n").join("");
+let inputs = [...new Set(outside)].sort().map((p) => require("crypto").createHash("sha256").update(fs.readFileSync(p)).digest("hex") + "  " + p + "\\n").join("");
+// A wrangler file with assets.directory bakes that directory into the module; one outside the project is an input, as a dir: line
+// with the kit's own digest (the real function, so the front command's shell digest is checked against it).
+let config = {};
+try { config = JSON.parse(fs.readFileSync(w, "utf8")); } catch {}
+if (config.assets && config.assets.directory) {
+  const assets = fs.realpathSync(path.resolve(dir, config.assets.directory));
+  const digest = require(${JSON.stringify(join(import.meta.dir, "../kit/compile.ts"))}).assetsDigest(assets);
+  src += " ASSETS " + digest;
+  if (!assets.startsWith(fs.realpathSync(dir) + path.sep)) inputs += "dir:" + digest + "  " + assets + "\\n";
+}
 fs.appendFileSync(process.env.KIT_LOG + ".env", (process.env.SPROUTD_LINK_OPT ?? "-") + "\\n");
 fs.appendFileSync(process.env.KIT_LOG, w + "\\n");
 // A controllable compile: it logs its pid and the source it read, then waits as long as KIT_LOG.delay[.NAME] says (seconds).
@@ -1234,6 +1244,156 @@ test("with inotifywait the directories of the outside files are watched too, and
   expect(starts(l)).toHaveLength(n); // no event, no poll: nothing yet
   writeFileSync(l.log + ".trigger", "");
   await waitFor("both rebuilds", () => readModule(m.a).includes("// shared two") && readModule(m.b).includes("// shared two"), 15_000);
+  await s.stop();
+  expect(alive(Number(pid))).toBe(false);
+  expect(lingering(l)).toEqual([]);
+}, 60_000);
+
+// ---------------------------------------------------------------------------------------------------------------------
+// An assets.directory outside the project (../shared-assets): the kit bakes it into the build and lists it in `inputs` (a
+// dir: line), and the hash, the build cache and --watch cover it.
+// ---------------------------------------------------------------------------------------------------------------------
+
+/**
+ * mono/shared-assets (a nested folder, a name with a space, `_headers`, a dotfile and a symlink, which the kit does not bake),
+ * mono/other.txt (outside the directory) and mono/app, whose wrangler file points at ../shared-assets.
+ */
+function sharedAssets(l: ReturnType<typeof layout>) {
+  const dir = join(l.dir, "mono/shared-assets");
+  mkdirSync(join(dir, "css"), { recursive: true });
+  mkdirSync(join(dir, "img/icons"), { recursive: true });
+  writeFileSync(join(dir, "index.html"), "<h1>one</h1>");
+  writeFileSync(join(dir, "css/site.css"), "body{}");
+  writeFileSync(join(dir, "img/icons/a b.txt"), "icon");
+  writeFileSync(join(dir, "_headers"), "/*\n  X-A: 1\n");
+  writeFileSync(join(dir, ".hidden"), "h");
+  symlinkSync(join(dir, "index.html"), join(dir, "link.html"));
+  writeFileSync(join(l.dir, "mono/other.txt"), "other one");
+  const app = project(join(l.dir, "mono"), "app");
+  writeFileSync(join(app, "wrangler.jsonc"), `{ "name": "app", "main": "src/index.js", "assets": { "directory": "../shared-assets", "binding": "ASSETS" } }\n`);
+  return { dir, app, other: join(l.dir, "mono/other.txt"), built: join(app, ".sproutboat/build/sproutd") };
+}
+
+test("an outside assets.directory is part of the hash: an edit, a new file (root or nested) and a deleted one rebuild; a file the kit does not bake and an unrelated file do not", () => {
+  const l = layout();
+  const a = sharedAssets(l);
+  expect(run(l, ["serve", "./mono/app"]).err).toMatch(COMPILED("app"));
+  // The list is kept with the build: the real path of the directory, and a digest the shell recomputes the same (no compile the second time).
+  expect(readFileSync(join(a.built, "inputs"), "utf8")).toMatch(new RegExp(`^dir:[0-9a-f]{64}  ${realpathSync(a.dir)}\\n$`));
+  expect(run(l, ["serve", "./mono/app"]).err).toBe("");
+  expect(run(l, ["build", "./mono/app"]).err).toContain("sproutd: app is up to date");
+  expect(compiles(l)).toBe(1);
+  // Not part of what is baked, or outside the directory: nothing to do.
+  writeFileSync(a.other, "other two");
+  writeFileSync(join(a.dir, "_headers"), "/*\n  X-A: 2\n");
+  writeFileSync(join(a.dir, ".hidden"), "h2");
+  writeFileSync(join(a.dir, ".newhidden"), "h");
+  writeFileSync(join(a.dir, "img/.dot"), "h");
+  writeFileSync(join(a.dir, "back\\slash.txt"), "b");
+  writeFileSync(join(a.dir, "new\nline.txt"), "n");
+  symlinkSync(join(a.dir, "css/site.css"), join(a.dir, "css/link.css"));
+  expect(run(l, ["serve", "./mono/app"]).err).toBe("");
+  expect(compiles(l)).toBe(1);
+  // An edit.
+  writeFileSync(join(a.dir, "css/site.css"), "body{color:red}");
+  expect(run(l, ["serve", "./mono/app"]).err).toMatch(COMPILED("app"));
+  expect(readFileSync(join(a.built, "module.so"), "utf8")).toContain(readFileSync(join(a.built, "inputs"), "utf8").slice(4, 68));
+  expect(run(l, ["serve", "./mono/app"]).err).toBe("");
+  // A new file, and one in a new folder.
+  writeFileSync(join(a.dir, "robots.txt"), "User-agent: *");
+  expect(run(l, ["build", "./mono/app"]).err).toContain("sproutd: compiling app ...");
+  expect(run(l, ["build", "./mono/app"]).err).toContain("sproutd: app is up to date");
+  mkdirSync(join(a.dir, "fonts/x"), { recursive: true });
+  writeFileSync(join(a.dir, "fonts/x/f.woff2"), "font");
+  expect(run(l, ["serve", "./mono/app"]).err).toMatch(COMPILED("app"));
+  expect(run(l, ["serve", "./mono/app"]).err).toBe("");
+  // A deleted one, and an emptied folder.
+  rmSync(join(a.dir, "robots.txt"));
+  expect(run(l, ["serve", "./mono/app"]).err).toMatch(COMPILED("app"));
+  rmSync(join(a.dir, "fonts"), { recursive: true });
+  expect(run(l, ["serve", "./mono/app"]).err).toMatch(COMPILED("app"));
+  expect(run(l, ["serve", "./mono/app"]).err).toBe("");
+  expect(compiles(l)).toBe(6);
+});
+
+test("the build cache holds an outside assets directory too: a build is reused only while the directory is as it was built", () => {
+  const l = layout();
+  const a = sharedAssets(l);
+  expect(run(l, ["serve", "./mono/app"]).err).toMatch(COMPILED("app"));
+  rmSync(join(a.app, ".sproutboat"), { recursive: true });
+  expect(run(l, ["serve", "./mono/app"]).err).toBe("");
+  expect(compiles(l)).toBe(1);
+  expect(existsSync(join(a.built, "inputs"))).toBe(true);
+  // The directory changed (a second checkout with other assets, say): the entry is stale.
+  rmSync(join(a.app, ".sproutboat"), { recursive: true });
+  writeFileSync(join(a.dir, "new.txt"), "new");
+  expect(run(l, ["serve", "./mono/app"]).err).toMatch(COMPILED("app"));
+  expect(compiles(l)).toBe(2);
+  // build --out takes the same rule: the entry just built serves it, and the entry is stale once the directory changes again.
+  expect(run(l, ["build", "./mono/app", "--out", "./release/app"]).err).not.toContain("sproutd: compiling app ...");
+  expect(compiles(l)).toBe(2);
+  rmSync(join(a.dir, "new.txt"));
+  expect(run(l, ["build", "./mono/app", "--out", "./release/app"]).err).toContain("sproutd: compiling app ...");
+  expect(compiles(l)).toBe(3);
+});
+
+test("an assets directory inside the project is not listed: the project walk has it", () => {
+  const l = layout();
+  const app = project(join(l.dir, "mono"), "app");
+  mkdirSync(join(app, "public"));
+  writeFileSync(join(app, "public/a.txt"), "a");
+  writeFileSync(join(app, "wrangler.jsonc"), `{ "name": "app", "main": "src/index.js", "assets": { "directory": "./public", "binding": "ASSETS" } }\n`);
+  expect(run(l, ["serve", "./mono/app"]).err).toMatch(COMPILED("app"));
+  expect(existsSync(join(app, ".sproutboat/build/sproutd/inputs"))).toBe(false);
+  writeFileSync(join(app, "public/b.txt"), "b");
+  expect(run(l, ["serve", "./mono/app"]).err).toMatch(COMPILED("app"));
+});
+
+test("--watch rebuilds when a file in an outside assets directory is edited, added or deleted, and not for an unrelated file", async () => {
+  const l = layout();
+  const a = sharedAssets(l);
+  const s = session(l, ["./mono/app"], { SPROUTD_WATCH: "poll" });
+  await s.up();
+  const digestOf = () => readFileSync(join(a.built, "module.so"), "utf8");
+  const first = digestOf();
+  const n = starts(l).length;
+  writeFileSync(a.other, "other two");
+  await sleep(2500);
+  expect(starts(l)).toHaveLength(n);
+  writeFileSync(join(a.dir, "index.html"), "<h1>two</h1>");
+  await waitFor("the rebuild after an edit", () => starts(l).length === n + 1 && digestOf() !== first, 15_000);
+  const second = digestOf();
+  mkdirSync(join(a.dir, "new/deep"), { recursive: true });
+  writeFileSync(join(a.dir, "new/deep/p.txt"), "p");
+  await waitFor("the rebuild after a new file", () => starts(l).length === n + 2 && digestOf() !== second, 15_000);
+  const third = digestOf();
+  rmSync(join(a.dir, "css/site.css"));
+  await waitFor("the rebuild after a delete", () => starts(l).length === n + 3 && digestOf() !== third, 15_000);
+  // The new build's list is the hash's: the loop does not build the same source again.
+  await sleep(2500);
+  expect(starts(l)).toHaveLength(n + 3);
+  await s.stop();
+  expect(lingering(l)).toEqual([]);
+}, 90_000);
+
+test("with inotifywait the whole outside assets directory is watched (-r), and an event there rebuilds", async () => {
+  const l = layout();
+  stubInotify(l);
+  const a = sharedAssets(l);
+  const s = session(l, ["./mono/app"], { SPROUTD_WATCH_POLL_S: "3600" });
+  await s.up();
+  const lines = () => (existsSync(l.log + ".inotify") ? readFileSync(l.log + ".inotify", "utf8").trim().split("\n") : []);
+  await waitFor("the directory's inotifywait", () => lines().some((line) => line.endsWith(` ${realpathSync(a.dir)}`)), 10_000);
+  const assets = lines().find((line) => line.endsWith(` ${realpathSync(a.dir)}`))!;
+  expect(assets).toContain(" -r ");
+  const [pid] = assets.split(" ");
+  await sleep(1000);
+  const n = starts(l).length;
+  mkdirSync(join(a.dir, "new"));
+  writeFileSync(join(a.dir, "new/p.txt"), "p");
+  expect(starts(l)).toHaveLength(n); // no event, no poll: nothing yet
+  writeFileSync(l.log + ".trigger", "");
+  await waitFor("the rebuild", () => starts(l).length === n + 1, 15_000);
   await s.stop();
   expect(alive(Number(pid))).toBe(false);
   expect(lingering(l)).toEqual([]);

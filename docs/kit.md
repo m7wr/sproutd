@@ -49,9 +49,14 @@ compile --wrangler <file> --out <dir> [--cache <dir>]
 instead of the SHA-256 for a file that is gone). The bundler is the CLI's `bundleHandler`, which reports every
 file it read; the kit leaves out the project's own files (the front command's source hash walks them) and
 what is under `node_modules` (a lockfile stands for it; for packages outside the project, the nearest
-lockfile above them is listed instead). The file is empty when the app reads nothing from outside. The
+lockfile above them is listed instead). When the app binds its `assets.directory` and that directory is outside
+the project (`"directory": "../shared-assets"`), one more line stands for it: `dir:`, the digest, two spaces, the
+directory's real absolute path (`dir:missing` for one that is gone). The digest is the SHA-256 of the lines
+`<sha256>  ./<path>` of the files the kit bakes (every file but dot-names, the root `_headers` and `_redirects`, and
+symlinks; a path with a backslash or a newline is left out), sorted bytewise by path, so an edit, a new file and a
+deleted one each change it. The file is empty when the app reads nothing from outside. The
 front command keeps it beside the build and hashes those files with the project, so an edit to one rebuilds
-the app; `serve --watch` also watches their directories.
+the app; `serve --watch` also watches their directories (an assets directory with all its subfolders).
 
 A refusal names the app or its wrangler file as the cause and says so in words meant for
 a person. The kit refuses:

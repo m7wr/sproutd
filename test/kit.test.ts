@@ -20,6 +20,8 @@ import {
   bundleApp,
   generatedSource,
   applyCompatFloor,
+  assetsDigest,
+  outsideAssetDirs,
   lastJson,
   linkEnv,
   inputsText,
@@ -800,6 +802,108 @@ describe("the files a build read from outside the project", () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
       rmSync(out, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("an assets directory outside the project", () => {
+  /** root/shared-assets, and root/app (the project) with public/ inside it. */
+  function tree() {
+    const root = realpathSync(scratch());
+    for (const [name, body] of Object.entries({
+      "shared-assets/index.html": "<h1>one</h1>",
+      "shared-assets/css/site.css": "body{}",
+      "shared-assets/img/a b.txt": "icon",
+      "app/public/a.txt": "a",
+    })) write(join(root, name), body);
+    return { root, assets: join(root, "shared-assets"), app: join(root, "app") };
+  }
+
+  test("the digest is of the lines \"<sha256>  ./<path>\" of the baked files, sorted bytewise (the shell's dir_digest computes the same)", () => {
+    const { root, assets } = tree();
+    try {
+      const lines = [
+        `${sha256("body{}")}  ./css/site.css\n`,
+        `${sha256("icon")}  ./img/a b.txt\n`,
+        `${sha256("<h1>one</h1>")}  ./index.html\n`,
+      ];
+      expect(assetsDigest(assets)).toBe(sha256(lines.join("")));
+      // Nothing baked is the digest of nothing.
+      write(join(root, "empty/.keep"), "");
+      expect(assetsDigest(join(root, "empty"))).toBe(sha256(""));
+      // '/' (0x2f) sorts after ' ' (0x20) and before 'a': by bytes, not by folder.
+      write(join(assets, "css/a.css"), "a");
+      write(join(assets, "css b.css"), "b");
+      write(join(assets, "css.css"), "c");
+      const names = ["./css b.css", "./css.css", "./css/a.css", "./css/site.css"];
+      const text = names.map((n) => `${sha256({ "./css b.css": "b", "./css.css": "c", "./css/a.css": "a", "./css/site.css": "body{}" }[n]!)}  ${n}\n`);
+      expect(assetsDigest(assets)).toBe(sha256([text[0], text[1], text[2], text[3], lines[1], lines[2]].join("")));
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("an edit, a new file (in a new folder too) and a deleted one change it; what is not baked does not", () => {
+    const { root, assets } = tree();
+    try {
+      const before = assetsDigest(assets);
+      // Not baked: dot-names at any level, the root _headers and _redirects, a symlink, a sibling of the directory.
+      write(join(assets, ".hidden"), "h");
+      write(join(assets, "css/.hidden"), "h");
+      write(join(assets, ".git/config"), "g");
+      write(join(assets, "_headers"), "/*");
+      write(join(assets, "_redirects"), "/a /b");
+      symlinkSync(join(assets, "index.html"), join(assets, "link.html"));
+      write(join(root, "other.txt"), "o");
+      expect(assetsDigest(assets)).toBe(before);
+      // Baked: a nested _headers is a file like any other.
+      write(join(assets, "css/_headers"), "x");
+      const nested = assetsDigest(assets);
+      expect(nested).not.toBe(before);
+      write(join(assets, "css/site.css"), "body{color:red}");
+      const edited = assetsDigest(assets);
+      expect(edited).not.toBe(nested);
+      write(join(assets, "new/deep/p.txt"), "p");
+      const added = assetsDigest(assets);
+      expect(added).not.toBe(edited);
+      rmSync(join(assets, "new"), { recursive: true });
+      expect(assetsDigest(assets)).toBe(edited);
+      rmSync(join(assets, "css/site.css"));
+      expect(assetsDigest(assets)).not.toBe(edited);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("the directory is listed when it is outside the project, not when it is inside it", () => {
+    const { root, assets, app } = tree();
+    try {
+      expect(outsideAssetDirs({ dir: assets }, app)).toEqual([assets]);
+      expect(outsideAssetDirs({ dir: join(app, "public") }, app)).toEqual([]);
+      expect(outsideAssetDirs(undefined, app)).toEqual([]);
+      // Under a folder the source hash does not walk, it is outside as far as the hash goes.
+      write(join(app, ".wrangler/tmp/assets/x.txt"), "x");
+      expect(outsideAssetDirs({ dir: join(app, ".wrangler/tmp/assets") }, app)).toEqual([join(app, ".wrangler/tmp/assets")]);
+      // Reached through a link to the project's folder or to the directory: the real paths.
+      symlinkSync(app, join(root, "applink"));
+      symlinkSync(assets, join(root, "assetslink"));
+      expect(outsideAssetDirs({ dir: join(root, "assetslink") }, join(root, "applink"))).toEqual([assets]);
+      expect(outsideAssetDirs({ dir: join(root, "applink/public") }, app)).toEqual([]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("the inputs file has a \"dir:<digest>  <path>\" line for it, after the files; \"dir:missing\" for one that is gone", () => {
+    const { root, assets } = tree();
+    try {
+      write(join(root, "a.js"), "one");
+      expect(inputsText([join(root, "a.js")], [assets])).toBe(`${sha256("one")}  ${join(root, "a.js")}\ndir:${assetsDigest(assets)}  ${assets}\n`);
+      expect(inputsText([], [join(root, "gone")])).toBe(`dir:missing  ${join(root, "gone")}\n`);
+      expect(inputsText([], [])).toBe("");
+      expect(inputsText([], [join(root, "a\nb")])).toBe("");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
     }
   });
 });

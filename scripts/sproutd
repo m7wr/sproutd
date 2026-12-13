@@ -131,14 +131,37 @@ project_hash() {
   } | sha_in
 }
 
+# dir_digest DIR: the digest of an assets directory the kit baked into a build (kit/compile.ts assetsDigest, which it must
+# equal): the lines "<sha256>  ./<path>" of its files, sorted bytewise, hashed. The kit's walk: no dot-names at any level, no
+# root _headers or _redirects, regular files only (a symlink is skipped), and no path with a backslash or a newline (sha256sum
+# would write it escaped). A new file, a deleted one and an edit each change it.
+# shellcheck disable=SC2086
+dir_digest() {
+  dd_nl='
+'
+  (
+    cd "$1" 2>/dev/null || exit 1
+    dd_files=$(find . -name '.?*' -prune -o -type f ! -path ./_headers ! -path ./_redirects ! -path '*\\*' ! -path "*$dd_nl*" -print 2>/dev/null | LC_ALL=C sort)
+    if [ -z "$dd_files" ]; then : | sha_in; else printf '%s\n' "$dd_files" | tr '\n' '\0' | xargs -0 $sha_files_cmd 2>/dev/null | sha_in; fi
+  )
+}
+
 # inputs_lines FILE: the current state of every file an `inputs` file lists, as the compile wrote it: one line each,
 # "<sha256>  <absolute path>", or "missing  <path>" when the file is gone or unreadable (a deleted import is a change, not an
-# error). Nothing for no file or an empty one.
+# error); an assets directory outside the project (the kit bakes it into the build) is "dir:<digest>  <path>" (dir_digest), or
+# "dir:missing  <path>". Nothing for no file or an empty one.
 inputs_lines() {
   [ -s "$1" ] || return 0
   while IFS= read -r l; do
     p=${l#*  }
-    if [ -f "$p" ] && [ -r "$p" ]; then printf '%s  %s\n' "$(sha_in < "$p")" "$p"; else printf 'missing  %s\n' "$p"; fi
+    case $l in
+      dir:*)
+        if [ -d "$p" ] && [ -r "$p" ]; then printf 'dir:%s  %s\n' "$(dir_digest "$p")" "$p"; else printf 'dir:missing  %s\n' "$p"; fi
+        ;;
+      *)
+        if [ -f "$p" ] && [ -r "$p" ]; then printf '%s  %s\n' "$(sha_in < "$p")" "$p"; else printf 'missing  %s\n' "$p"; fi
+        ;;
+    esac
   done < "$1"
 }
 
@@ -535,6 +558,7 @@ watch_cleanup() {
   done
   if [ -n "$evpid" ]; then stop_tree "$evpid"; fi
   if [ -n "$ev2pid" ]; then stop_tree "$ev2pid"; fi
+  if [ -n "$ev3pid" ]; then stop_tree "$ev3pid"; fi
   rm -rf "$state"
 }
 
@@ -542,7 +566,7 @@ watch_cleanup() {
 # the hash skips, and appends a line to EVENTS_LOG for each change. An event only wakes the loop; the hash decides.
 # Directories reached through symlinks are not watched (the hash follows them), so a slow poll runs as well. The files a
 # project imports from outside its folder are watched by directory too (events_outside).
-EVENTS=0 evpid='' ev2pid='' evdirs=''
+EVENTS=0 evpid='' ev2pid='' ev3pid='' evdirs=''
 EVENTS_SKIP='(^|/)(\.git|node_modules|\.sproutboat|\.wrangler|\.sproutd)(/|$)'
 events_start() {
   [ "${SPROUTD_WATCH:-}" = poll ] && return 0
@@ -567,28 +591,50 @@ events_start() {
 
 # The directories of the files each project's last build read from outside it (its `inputs` file: a monorepo's ../shared), watched
 # beside the targets by a second inotifywait, one directory deep, which is restarted when that set changes (a build that
-# imports a new outside file). PROJECTS is the loop's list of "DIR<TAB>WRANGLER". If this inotifywait cannot start or stops, the slow
-# poll (POLL_S) still sees the change.
+# imports a new outside file). An assets directory outside the project (a dir: line) is watched whole, subdirectories included,
+# by a third one (a new file there changes the build). PROJECTS is the loop's list of "DIR<TAB>WRANGLER". If one of these
+# inotifywaits cannot start or stops, the slow poll (POLL_S) still sees the change.
 events_outside() {
   [ "$EVENTS" = 1 ] || return 0
-  eo_dirs=$(
+  eo_all=$(
     printf '%s' "$1" | while IFS="$(printf '\t')" read -r eo_d _; do
       [ -n "$eo_d" ] || continue
       eo_f=$eo_d/.sproutboat/build/sproutd/inputs
       [ -s "$eo_f" ] || continue
       while IFS= read -r eo_l; do
-        eo_p=${eo_l#*  } eo_q=${eo_p%/*}
-        printf '%s\n' "${eo_q:-/}"
+        eo_p=${eo_l#*  }
+        case $eo_l in
+          (dir:*) printf 'r %s\n' "$eo_p" ;;
+          (*) eo_q=${eo_p%/*}; printf 'f %s\n' "${eo_q:-/}" ;;
+        esac
       done < "$eo_f"
     done | LC_ALL=C sort -u
   )
-  [ "$eo_dirs" = "$evdirs" ] && return 0
-  evdirs=$eo_dirs
+  [ "$eo_all" = "$evdirs" ] && return 0
+  evdirs=$eo_all
   if [ -n "$ev2pid" ]; then stop_tree "$ev2pid"; ev2pid=; fi
+  if [ -n "$ev3pid" ]; then stop_tree "$ev3pid"; ev3pid=; fi
   [ -n "$evdirs" ] || return 0
+  eo_dirs=$(printf '%s\n' "$evdirs" | while IFS= read -r eo_l; do case $eo_l in ("f "*) printf '%s\n' "${eo_l#f }" ;; esac; done)
+  eo_rdirs=$(printf '%s\n' "$evdirs" | while IFS= read -r eo_l; do case $eo_l in ("r "*) printf '%s\n' "${eo_l#r }" ;; esac; done)
+  if [ -n "$eo_rdirs" ]; then
+    set --
+    IFS=$nl
+    for eo_q in $eo_rdirs; do
+      IFS=$IFS_SAVE
+      if [ -d "$eo_q" ]; then set -- "$@" "$eo_q"; fi
+      IFS=$nl
+    done
+    IFS=$IFS_SAVE
+    if [ $# -gt 0 ]; then
+      inotifywait -m -r -q -e close_write -e create -e delete -e moved_to -e moved_from --exclude "$EVENTS_SKIP" --format x "$@" \
+        >> "$state/ev.log" 2>/dev/null &
+      ev3pid=$!
+    fi
+  fi
   set --
   IFS=$nl
-  for eo_q in $evdirs; do
+  for eo_q in $eo_dirs; do
     IFS=$IFS_SAVE
     if [ -d "$eo_q" ]; then set -- "$@" "$eo_q"; fi
     IFS=$nl

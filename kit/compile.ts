@@ -535,9 +535,9 @@ export function walkAssets(dir: string): Record<string, { hash: string; size: nu
  * `sproutboat build`, only a worker that reads its assets (`assets.binding`, or
  * `run_worker_first`) gets them; there is no asset store behind sproutd, so
  * files that do not fit in the module's static data are a refusal, not a
- * warning.
+ * warning. `dir` is the directory the files came from, for the inputs file; it is not part of the module.
  */
-export function planAssets(project: WranglerProject, wranglerDir: string, ownBytes: number): BakedAssets | undefined {
+export function planAssets(project: WranglerProject, wranglerDir: string, ownBytes: number): (BakedAssets & { dir: string }) | undefined {
   const field = project.config.assets;
   if (!isObject(field) || !isString(field.directory)) return undefined;
   const first = field.run_worker_first;
@@ -564,6 +564,7 @@ export function planAssets(project: WranglerProject, wranglerDir: string, ownByt
       files,
     },
     files: content,
+    dir,
   };
 }
 
@@ -788,12 +789,42 @@ export function outsideInputs(inputs: string[], projectDir: string): string[] {
 }
 
 /**
+ * The digest of an assets directory, as the baked files see it: the lines `<sha256>  ./<path>` of its files, sorted bytewise
+ * by path, hashed. A file's content, a new file and a deleted one each change it. The same files as `walkAssets`: no dot-names
+ * at any level, no root `_headers`/`_redirects`, regular files only (a symlink is skipped). A path with a backslash or a
+ * newline is left out (the front command's `sha256sum` would write it escaped, or split it). scripts/sproutd dir_digest
+ * computes the same digest from the same rules; a change here is a change there.
+ */
+export function assetsDigest(dir: string): string {
+  const files = walkAssets(dir);
+  const lines = Object.keys(files)
+    .map((key) => `.${key}`)
+    .filter((path) => !/[\\\n]/.test(path))
+    .sort((x, y) => Buffer.compare(Buffer.from(x), Buffer.from(y)))
+    .map((path) => `${files[path.slice(1)]!.hash}  ${path}\n`);
+  return sha256(lines.join(""));
+}
+
+/**
+ * The baked assets' directory when it is outside what the source hash walks (the real path), else nothing: a directory
+ * inside the project is in the walk already, like any file of it.
+ */
+export function outsideAssetDirs(baked: { dir: string } | undefined, projectDir: string): string[] {
+  if (baked === undefined) return [];
+  const root = realOr(projectDir);
+  const dir = realOr(baked.dir);
+  const inside = dir === root || dir.startsWith(root + sep);
+  return inside && !UNWALKED.has(relative(root, dir).split(sep)[0]!) ? [] : [dir];
+}
+
+/**
  * The `inputs` file of a build: one line per outside file, `<sha256>  <absolute path>`, or `missing  <path>` for one that
- * is gone. The source hash (scripts/sproutd inputs_lines) reads the same files the same way, so an edit, a new file and a
+ * is gone, and one per outside assets directory, `dir:<digest>  <absolute path>` (assetsDigest; `dir:missing` for one that
+ * is gone). The source hash (scripts/sproutd inputs_lines) reads the same files the same way, so an edit, a new file and a
  * deleted file each change the text. A path with a newline in it cannot be one line and is left out. Hashed here, right
  * after the bundle, so an edit during the (long) compile still shows up as stale.
  */
-export function inputsText(paths: string[]): string {
+export function inputsText(paths: string[], dirs: string[] = []): string {
   const lines: string[] = [];
   for (const path of paths) {
     if (path.includes("\n")) continue;
@@ -804,6 +835,16 @@ export function inputsText(paths: string[]): string {
       // unreadable counts as missing
     }
     lines.push(`${digest}  ${path}`);
+  }
+  for (const dir of dirs) {
+    if (dir.includes("\n")) continue;
+    let digest = "missing";
+    try {
+      digest = assetsDigest(dir);
+    } catch {
+      // unreadable counts as missing
+    }
+    lines.push(`dir:${digest}  ${dir}`);
   }
   return lines.length === 0 ? "" : `${lines.join("\n")}\n`;
 }
@@ -985,12 +1026,15 @@ export async function compile(argv: string[], kitRoot: string = import.meta.dir)
   const bundler = await loadBundler(kitRoot);
   const projectDir = dirname(resolve(args.wrangler));
   const { code: bundle, inputs } = await bundleApp(project, bundler, projectDir);
-  const inputsFile = inputsText(outsideInputs(inputs, projectDir));
-  const assets = planAssets(
+  const baked = planAssets(
     project,
     dirname(resolve(args.wrangler)),
     Buffer.byteLength(bundle, "utf8") + Buffer.byteLength(JSON.stringify(project.baked), "utf8"),
   );
+  // The wrapper gets the manifest and the files; where they came from is for the inputs file.
+  const assets = baked === undefined ? undefined : { manifest: baked.manifest, files: baked.files };
+  // The files read from outside the project: the bundle's, and the baked assets' directory when it is outside too.
+  const inputsFile = inputsText(outsideInputs(inputs, projectDir), outsideAssetDirs(baked, projectDir));
   const wrap = await loadWrapper(kitRoot);
   const source = generatedSource(project, bundle, loadPrelude(kitRoot), assets, wrap);
 
