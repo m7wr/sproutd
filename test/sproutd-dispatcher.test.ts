@@ -873,6 +873,7 @@ test("with no inotifywait on PATH the loop polls, and the hash decides", async (
   expect(existsSync(join(farm, "inotifywait"))).toBe(false);
   const s = session(l, ["./visits"], { PATH: `${join(l.dir, "tools")}:${farm}` });
   await s.up();
+  await waitFor("the loop", () => s.err().includes("sproutd: watching the source for changes"));
   expect(s.err()).toContain("sproutd: watching the source for changes\n"); // not "(inotifywait)"
   const n = compiles(l);
   writeFileSync(join(p, "README.md"), "x"); // a change is a change: it compiles
@@ -978,7 +979,7 @@ test("with a real inotifywait, a save is built", async () => {
   const p = project(l.dir, "visits", srcOf("v1"));
   const s = session(l, ["./visits"], { PATH: `${join(l.dir, "tools")}:${process.env.PATH}`, SPROUTD_WATCH_POLL_S: "3600" });
   await s.up();
-  expect(s.err()).toContain("(inotifywait)");
+  await waitFor("the loop", () => s.err().includes("(inotifywait)"));
   await sleep(500);
   writeSrc(p, "v2");
   await waitFor("the rebuild", () => readModule(p) === moduleOf("v2"), 5_000);
