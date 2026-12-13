@@ -43,18 +43,19 @@
       "0032-codegen-a-self-reference-reuses-the-callee-not-a-new.patch",
       "0033-codegen-typed-array-element-reads-and-writes-inline-.patch",
       "0034-codegen-one-typed-array-element-check-per-access-sit.patch",
-      "0035-builtins-regenerate-compiler-builtins_precompiled.js.patch"
+      "0035-codegen-a-name-index-for-the-builtin-shadow-lookup-P.patch",
+      "0036-builtins-regenerate-compiler-builtins_precompiled.js.patch"
     ],
-    "sha256": "7702ee23ed1bfb880e5bdc971fa1822f7eb2d402a81ea9f5266db4b063bce7d2"
+    "sha256": "0ba37623ceec9cd715b77de184cc9fade1de5845b5aadf63e1ca9ac27d41ca0e"
   },
   "tar": {
-    "sha256": "9c353e9fe766e72e6677f876f12017043f78704d31f085577422b693aa7cacad",
-    "bytes": 6425088
+    "sha256": "31362c3b1d9304c948ae0f229ca0b387e9fc133c036199da5bde4c6311d22743",
+    "bytes": 6425600
   },
   "tarball": {
     "file": "porffor-patched.tar.gz",
-    "sha256": "29725530bd9ae8482a11751d6f0e7354709415470ed1e560ac702b8412520da2",
-    "bytes": 1619838,
-    "compressor": "bun 1.3.14 gzipSync level 9"
+    "sha256": "ed6f57f4a98fb0f59f6c724c6a2242957b9a9373e273449de4842a3c6433a195",
+    "bytes": 1619862,
+    "compressor": "bun 1.4.4 gzipSync level 9"
   }
 }
