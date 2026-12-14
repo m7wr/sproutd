@@ -1,6 +1,6 @@
 # sproutd
 
-sproutd runs Cloudflare Workers-style JavaScript apps from a `wrangler.jsonc` on one Linux
+sproutd runs Workers and Durable Objects from a `wrangler.jsonc` on one Linux
 server. It compiles each app ahead of time to native code, so many apps fit in little
 memory.
 
