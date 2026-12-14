@@ -1,7 +1,7 @@
 name: release
 
 # Build the open-mode `sproutd` binary (Linux x86-64) and publish it as a GitHub
-# release, with SLSA provenance attestations over the tarball.
+# release, with SLSA provenance attestations over the runtime tarball, the compile kit, the checksums file and scripts/install.sh.
 #
 # Runs only when a version tag is pushed: vYYYY.MM.DD (e.g. v2026.12.15), vYYYY.MM.DD.N for a later release the same day, or either
 # with -rc.K for a release candidate (v2026.12.15-rc.1). A candidate is built, packed and published like a final release, as a
@@ -17,7 +17,8 @@ name: release
 #     workflow publishes the binary from the exported tree alone.
 #   - The automatic GITHUB_TOKEN does everything. Only the release job
 #     (which runs `gh` and `sha256sum`, no third-party code) can write contents;
-#     the attest job can only request an OIDC token and record attestations.
+#     the attest job can only request an OIDC token and record attestations (it reads the published release and one file of the
+#     tagged commit, and writes nothing to the repository).
 #     The repository secret KIT_PRIVATE_NAMES is a list of names (masked in
 #     logs), not a credential.
 #   - Every action is pinned by its full commit SHA.
@@ -274,7 +275,11 @@ jobs:
             --title "sproutd ${VERSION}" \
             --notes "$notes Verify: sha256sum -c sproutd-${VERSION}-linux-x64.tar.gz.sha256. The compile kit (sproutd-kit-${VERSION}.tar.gz) compiles an app for this daemon on Linux or macOS: docs/kit.md. See RELEASING.md."
 
-  # SLSA provenance over the tarballs, in its own job after the release exists. GitHub records
+  # SLSA provenance over what a user downloads, in its own job after the release exists: the runtime tarball, the compile kit,
+  # the checksums file (the file scripts/install.sh checks each download against) and scripts/install.sh as it is at the tagged
+  # commit. The installer is not a release asset (RELEASING.md); it is attested by its digest, so `gh attestation verify` accepts
+  # a copy fetched from raw.githubusercontent.com at the tag, and the copy sproutboat.com serves once it is byte-identical to that
+  # file. The .sha256 files are not attested: the checksums file holds the same hashes. GitHub records
   # attestations only for public repositories on this plan, so on a private repository the step is
   # skipped (visibility is read at run time, so re-running this job after the repository turns public
   # attests the same artifacts; the release job is not re-run).
@@ -299,6 +304,15 @@ jobs:
             echo "::notice::private repository: provenance attestation skipped; re-run this job once the repository is public"
           fi
 
+      # Only the installer is read from the tree: it is attested as the tagged commit holds it.
+      - name: Check out the installer
+        if: steps.visibility.outputs.private == 'false'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          sparse-checkout: scripts/install.sh
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
       - name: Download the release artifacts
         if: steps.visibility.outputs.private == 'false'
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
@@ -306,11 +320,26 @@ jobs:
           name: sproutd-linux-x64
           path: dist
 
-      - name: Attest the tarballs
+      # The checksums file is written in the release job and is not in the build artifact: take the published file, the bytes
+      # users download.
+      - name: Download the published checksums file
+        if: steps.visibility.outputs.private == 'false'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -eu
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern '*-checksums.json' --dir dist
+          test -s "dist/sproutd-${TAG#v}-checksums.json"
+
+      - name: Attest the tarballs, the checksums file and the installer
         if: steps.visibility.outputs.private == 'false'
         uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2
         with:
-          subject-path: "dist/*.tar.gz"
+          subject-path: |
+            dist/*.tar.gz
+            dist/*-checksums.json
+            scripts/install.sh
 
   # The release gate, after the release is published (a candidate or a final). A clean GitHub-hosted machine installs the release the way a
   # user does (scripts/install.sh from the tagged commit, SPROUTD_VERSION set, the public assets), checks `sproutd --version`, then compiles

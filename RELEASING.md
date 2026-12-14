@@ -36,10 +36,12 @@ which does this automatically, for a candidate and for a final release alike:
    the checksums file as its assets. (No installer is attached: `scripts/install.sh` has no version in it, so a copy per release
    would be the same script. The release's own copy is the file at its tag: `https://raw.githubusercontent.com/sproutboat/sproutd/vVERSION/scripts/install.sh`,
    which the gate runs.) A candidate is published with `--prerelease --latest=false`; a final release as a normal release with `--latest=false`, made latest by the `mark-latest` job once its gate passes.
-7. Records a SLSA provenance attestation over the tarballs
-   (`actions/attest-build-provenance`) in a job of its own. On a private
+7. Records a SLSA provenance attestation (`actions/attest-build-provenance`) in a job of its own, over the runtime tarball, the
+   compile kit, the checksums file and `scripts/install.sh` as the tagged commit holds it. The first three are the published
+   release assets; the installer is not an asset, so it is attested by its digest. On a private
    repository this job skips the attestation; re-run the job once the repository
-   is public.
+   is public. Only the checksums file and the installer are new in the release after 2026.12.10.2: earlier releases attest the
+   two tarballs only.
 8. The release gate, in a job of its own on a clean GitHub-hosted Linux x86-64 runner, after the release is published
    (`test/release-gate.sh`, below). It installs the release from its public assets and compiles and serves real apps. A failure fails the run.
 
@@ -181,13 +183,27 @@ with an old Bun refused, and a tampered Bun zip (`SPROUTD_BUN_DOWNLOAD_BASE`)
 refused with nothing installed.
 Delete the tag, the release, the branch and the secret afterwards.
 
-The tarball is also attested: the build records SLSA provenance with
-`actions/attest-build-provenance`, and `gh attestation verify` checks a
+The release files are also attested: the build records SLSA provenance with
+`actions/attest-build-provenance`, and `gh attestation verify` (GitHub CLI, signed in to GitHub) checks a
 download against it:
 
 ```sh
-gh attestation verify "sproutd-${VERSION}-linux-x64.tar.gz" --repo sproutboat/sproutd
+gh attestation verify "sproutd-${VERSION}-linux-x64.tar.gz" -R sproutboat/sproutd
+gh attestation verify "sproutd-kit-${VERSION}.tar.gz" -R sproutboat/sproutd
+gh attestation verify "sproutd-${VERSION}-checksums.json" -R sproutboat/sproutd
 ```
+
+The installer is attested too, though it is not a release asset. The attestation is by the file's digest, so it verifies a copy of
+`scripts/install.sh` that is byte-for-byte the one at the tag, such as the raw file at the tag, or `https://sproutboat.com/sproutd/install.sh`
+once the site's copy has been updated to that release's script (it changes only on release day, see "The website and the installer"):
+
+```sh
+curl -fsSL "https://raw.githubusercontent.com/sproutboat/sproutd/v${VERSION}/scripts/install.sh" -o install.sh
+gh attestation verify install.sh -R sproutboat/sproutd
+```
+
+`scripts/install.sh` does not run this check itself: it checks the SHA-256 files and the checksums file, and a `curl | sh` script
+cannot decide what to do when `gh` is missing, signed out, or the release is older than the attestation of its files.
 
 ## What a release contains
 

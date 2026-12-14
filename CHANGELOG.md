@@ -57,3 +57,5 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ent
 - A Durable Object woken from hibernation whose constructor awaits only promises in `blockConcurrencyWhile()` (the Alchemy Effect bridge) now starts at once. The dispatch shim ran the promise jobs of a handler that answered synchronously, such as the hibernation wake, only at the next timer or I/O, so the object's gate stayed shut until the quiet tick (about 4 s) and the broadcast it then sent reached no socket. Needs a new generation.
 
 ### Security
+
+- The release's checksums file (`sproutd-VERSION-checksums.json`) and `scripts/install.sh` now carry a SLSA provenance attestation, like the two tarballs did already. `gh attestation verify FILE -R sproutboat/sproutd` checks a download; RELEASING.md shows each command. The installer is attested by its digest and is still not a release asset.
