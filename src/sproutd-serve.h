@@ -4,6 +4,7 @@
 //   sproutd serve TARGET... [--listen [HOST:]PORT | -s http=[HOST|*]:PORT] [--state DIR | --data-dir DIR] [--runtime DIR] [--reap-ms N] [--memory-mb N]
 //                           [--cpu-ms N] [--wall-ms N] [--rescan-ms N] [--remove-grace-ms N] [--shutdown-delay-ms N] [--experimental] [-w] [-h]
 //   sproutd status | health | list [--verbose | --json] | isolation | logs ID [LINES] | tail ID... | reload [ID] | token [--state DIR]
+//   sproutd service install [--listen [HOST:]PORT] | uninstall | status
 //
 // TARGET is a wrangler.json, wrangler.jsonc or wrangler.toml (one app; a TOML file is read through the JSON copy the build writes beside the module), a directory holding one (one app), or a directory of such directories (an apps folder, watched). An app is
 // compiled ahead of time: its directory holds `module.so` (or `.sproutboat/build/sproutd/module.so`) and the wrangler file, which `sproutboat build` writes
@@ -1140,6 +1141,7 @@ static void usage() {
   fprintf(stderr,
     "usage: sproutd serve [options] TARGET...   (sproutd serve -h lists every option and every wrangler field)\n"
     "       sproutd status | health | list [--verbose | --json] | isolation | logs ID [LINES] | tail ID... | reload [ID] | token [--state DIR]\n"
+    "       sproutd service install [--listen [HOST:]PORT] | uninstall | status\n"
     "TARGET: a wrangler.json, wrangler.jsonc or wrangler.toml, a directory with one, or a directory of app directories (watched). Apps are compiled ahead of time (module.so).\n"
     "Listens on 127.0.0.1:8787 unless -s http=ADDR or --listen says otherwise (a public address needs a proxy in front for HTTPS).\n");
 }
@@ -1178,12 +1180,14 @@ static std::string help_text() {
     "Usage:\n"
     "  sproutd serve [options] TARGET...\n"
     "  sproutd status | health | list [--verbose | --json] | isolation | logs ID [LINES] | tail ID... | reload [ID] | token [--state DIR]\n"
+    "  sproutd service install [--listen [HOST:]PORT] | uninstall | status\n"
     "\n"
     "TARGET is a wrangler.json, wrangler.jsonc or wrangler.toml, a directory holding one, or a directory of such directories (an apps folder, watched).\n"
     "An app is compiled ahead of time: its directory holds module.so (or .sproutboat/build/sproutd/module.so), the wrangler file,\n"
     "and build.json (written by 'sproutd build'). sproutd serve compiles a project first when its source changed. Add .dev.vars or secrets.env for secrets.\n"
     "\n"
-    "Output is plain text, without colours: the serving line, one line per app with its hostnames, what the apps print, and errors.\n"
+    "Output is plain text: the serving line, one line per app with its hostnames, what the apps print, and errors. The small commands print one line per result with\n"
+    "a check or cross mark; colour is used on a terminal only, never when piped or with NO_COLOR. --json prints the operator API's JSON instead.\n"
     "\n"
     "sproutd list prints APP, STATE, PID and MEMORY (PSS in MiB) for each app and a total. --verbose adds each app's version, its own port (dev.port) and hostnames and a closing\n"
     "'ok N' line (SPROUTD_VERBOSE=1 does the same); --json prints one JSON document with every field.\n"
@@ -1504,9 +1508,218 @@ static int serve_main(int argc, char** argv) {
 
 // ---- the small commands: the operator API, from a shell ----
 
+// The client's text output: marks and blocks as in the CLI output style. Colour is used on a terminal only, and never with NO_COLOR.
+static bool client_color(int fd) {
+  const char* no_color = getenv("NO_COLOR");
+  if (no_color && *no_color) return false;
+  const char* term = getenv("TERM");
+  if (term && !strcmp(term, "dumb")) return false;
+  return isatty(fd) != 0;
+}
+static const char* const client_ok_mark = "\xE2\x9C\x93";    // check mark
+static const char* const client_fail_mark = "\xE2\x9C\x97";  // cross mark
+static const char* const client_warn_mark = "!";
+static const char* const client_dot = " \xC2\xB7 ";          // middle dot, the separator of a header value
+static std::string client_paint(const std::string& text, const char* code, bool on) {
+  if (!on || text.empty()) return text;
+  return std::string("\x1b[") + code + "m" + text + "\x1b[0m";
+}
+static std::string client_mark(const char* mark, const char* code, int fd) { return client_paint(mark, code, client_color(fd)); }
+static std::string client_pad(const std::string& s, size_t width) { return s.size() >= width ? s : s + std::string(width - s.size(), ' '); }
+static std::string client_plural(size_t n, const char* one, const char* many) { return std::to_string(n) + " " + (n == 1 ? one : many); }
+static void client_header(const std::string& version, const std::string& value) {
+  printf("%s sproutd %s   %s\n", client_mark(client_ok_mark, "92", 1).c_str(), version.c_str(), client_paint(value, "2", client_color(1)).c_str());
+}
+static void client_step_ok(const std::string& step, const std::string& value) {
+  printf("%s %s%s\n", client_mark(client_ok_mark, "92", 1).c_str(), client_pad(step, 17).c_str(), client_paint(value, "2", client_color(1)).c_str());
+}
+static void client_step_fail(const std::string& step, const std::string& value) {
+  fprintf(stderr, "%s %s%s\n", client_mark(client_fail_mark, "31", 2).c_str(), client_pad(step, 17).c_str(), value.c_str());
+}
+static void client_error(const std::string& what, const std::string& why = "", const std::string& next = "") {
+  fprintf(stderr, "%s %s\n", client_mark(client_fail_mark, "31", 2).c_str(), what.c_str());
+  if (!why.empty()) fprintf(stderr, "  %s\n", why.c_str());
+  if (!next.empty()) fprintf(stderr, "  next: %s\n", next.c_str());
+}
+static void client_warning(const std::string& text) {
+  fprintf(stderr, "%s %s\n", client_mark(client_warn_mark, "33", 2).c_str(), text.c_str());
+}
+static void client_block(const std::string& label, const std::string& value) {
+  printf("  %-10s %s\n", label.c_str(), value.c_str());
+}
+
+// The release version from the VERSION file beside the executable (as `sproutd --version` reads it), else beside the path it was invoked by.
+static std::string client_version(const char* argv0) {
+  auto from_dir = [](const std::string& dir) -> std::string {
+    std::string text;
+    if (dir.empty() || !read_file(dir + "/VERSION", text, 256)) return "";
+    const size_t first = text.find_first_not_of(" \t\r\n");
+    if (first == std::string::npos) return "";
+    size_t end = text.find_first_of("\r\n", first);
+    std::string v = text.substr(first, end == std::string::npos ? std::string::npos : end - first);
+    while (!v.empty() && (v.back() == ' ' || v.back() == '\t')) v.pop_back();
+    return v;
+  };
+  char self[4096];
+  const ssize_t n = readlink("/proc/self/exe", self, sizeof(self) - 1);
+  if (n > 0) {
+    self[n] = 0;
+    const std::string v = from_dir(dirname_of(self));
+    if (!v.empty()) return v;
+  }
+  if (argv0 && strchr(argv0, '/')) {
+    const std::string v = from_dir(dirname_of(argv0));
+    if (!v.empty()) return v;
+  }
+  return "unknown";
+}
+
+// The isolation report of the daemon as a phrase: `shared-uid missing=uid-per-app,landlock-abi-4,seccomp,cgroup,disk-quota`
+// becomes `shared user, open mode (not running: uid per app, landlock, seccomp, cgroup, disk quota)`.
+static std::string client_isolation(const std::string& raw) {
+  std::string s = raw;
+  size_t a = s.find_first_not_of(" \t\r\n");
+  size_t b = s.find_last_not_of(" \t\r\n");
+  s = a == std::string::npos ? "" : s.substr(a, b - a + 1);
+  if (s.compare(0, 10, "isolation ") == 0) {
+    s = s.substr(10);
+    a = s.find_first_not_of(" \t\r\n");
+    s = a == std::string::npos ? "" : s.substr(a);
+  }
+  if (s.empty() || s == "unknown") return "unknown";
+  std::vector<std::string> words, missing;
+  size_t p = 0;
+  while (p < s.size()) {
+    const size_t q = s.find(' ', p);
+    const std::string w = s.substr(p, q == std::string::npos ? std::string::npos : q - p);
+    if (w.compare(0, 8, "missing=") == 0) {
+      std::string list = w.substr(8);
+      size_t i = 0;
+      while (i <= list.size()) {
+        const size_t j = list.find(',', i);
+        const std::string item = list.substr(i, j == std::string::npos ? std::string::npos : j - i);
+        if (!item.empty()) missing.push_back(item);
+        if (j == std::string::npos) break;
+        i = j + 1;
+      }
+    } else if (!w.empty()) words.push_back(w);
+    if (q == std::string::npos) break;
+    p = q + 1;
+  }
+  const std::string level = words.empty() ? "" : words[0];
+  std::string out;
+  if (level == "full") out = "full";
+  else if (level == "uids") out = "separate user per app";
+  else if (level == "shared-uid") out = "shared user";
+  else if (level == "none") out = "none";
+  else out = level.empty() ? "unknown" : level;
+  auto has = [&](const char* item) { return std::find(missing.begin(), missing.end(), item) != missing.end(); };
+  if (level == "shared-uid" && has("uid-per-app") && has("landlock-abi-4") && has("seccomp")) out += ", open mode";
+  if (!missing.empty()) {
+    std::string gaps;
+    for (const auto& tok : missing) {
+      std::string word = tok;
+      if (word == "uid-per-app") word = "uid per app";
+      else if (word == "landlock-abi-4" || word == "landlock-abi-6" || word == "landlock") word = "landlock";
+      else if (word == "disk-quota") word = "disk quota";
+      else { for (char& c : word) if (c == '-') c = ' '; }
+      if (!gaps.empty()) gaps += ", ";
+      gaps += word;
+    }
+    out += " (not running: " + gaps + ")";
+  }
+  return out;
+}
+
+static std::string client_error_text(const std::string& body) {
+  sproutd::Json j;
+  std::string why;
+  if (sproutd::parse_jsonc(body, j, why)) {
+    const sproutd::Json* err = j.get("error");
+    if (err && err->type == sproutd::Json::Str) return err->s;
+  }
+  return body;
+}
+static void client_api_error(int status, const std::string& body, const std::string& id = "") {
+  std::string err = client_error_text(body);
+  if (err.compare(0, 6, "error ") == 0) err = err.substr(6);
+  if (err == "unknown app" || err.compare(0, 12, "unknown app ") == 0) {
+    std::string who = err.size() > 12 ? err.substr(12) : id;
+    client_error("no app named " + who, "", "sproutd list");
+    return;
+  }
+  if (err.compare(0, 19, "no app with this id") == 0) {
+    client_error("no app named " + id + err.substr(19), "", "sproutd list");
+    return;
+  }
+  if (err.empty()) err = "the serve answered " + std::to_string(status);
+  client_error(err);
+}
+static std::string client_json_string(const sproutd::Json& j, const char* key, const std::string& fallback = "") {
+  const sproutd::Json* v = j.get(key);
+  return v && v->type == sproutd::Json::Str ? v->s : fallback;
+}
+static long client_json_num(const sproutd::Json& j, const char* key, long fallback = 0) {
+  const sproutd::Json* v = j.get(key);
+  return v && v->type == sproutd::Json::Num ? (long)v->n : fallback;
+}
+static std::string client_num_text(double n) {
+  char buf[64];
+  if (n == (double)(long long)n) snprintf(buf, sizeof(buf), "%lld", (long long)n);
+  else {
+    snprintf(buf, sizeof(buf), "%.3f", n);
+    std::string s = buf;
+    while (!s.empty() && s.back() == '0') s.pop_back();
+    if (!s.empty() && s.back() == '.') s.pop_back();
+    return s;
+  }
+  return buf;
+}
+
+// One NDJSON line of `sproutd tail` as text: a log line, a request summary, or an exception on stderr.
+static void client_tail_line(const std::string& line) {
+  sproutd::Json j;
+  std::string why;
+  if (!sproutd::parse_jsonc(line, j, why) || j.type != sproutd::Json::Obj) {
+    printf("%s\n", line.c_str());
+    fflush(stdout);
+    return;
+  }
+  const std::string type = client_json_string(j, "type");
+  const std::string app = client_json_string(j, "app");
+  const std::string prefix = app.empty() ? "" : app + ": ";
+  if (type == "log") {
+    printf("%s%s\n", prefix.c_str(), client_json_string(j, "message").c_str());
+  } else if (type == "exception") {
+    fprintf(stderr, "%s %s%s\n", client_mark(client_fail_mark, "31", 2).c_str(), prefix.c_str(), client_json_string(j, "message").c_str());
+  } else if (type == "request") {
+    const std::string method = client_json_string(j, "method");
+    const std::string event = client_json_string(j, "event");
+    const std::string url = client_json_string(j, "url");
+    const std::string outcome = client_json_string(j, "outcome");
+    const sproutd::Json* st = j.get("status");
+    const sproutd::Json* ms = j.get("ms");
+    const sproutd::Json* cpu = j.get("cpu");
+    std::string out = prefix;
+    if (!method.empty()) out += method + " ";
+    else if (!event.empty()) out += event + " ";
+    if (!url.empty()) out += url + " ";
+    if (st && st->type == sproutd::Json::Num) out += std::to_string((long)st->n) + " ";
+    if (!outcome.empty()) out += outcome;
+    if (ms && ms->type == sproutd::Json::Num) out += client_dot + client_num_text(ms->n) + " ms";
+    if (cpu && cpu->type == sproutd::Json::Num) out += std::string(client_dot) + "cpu " + client_num_text(cpu->n) + " ms";
+    const std::string detail = client_json_string(j, "detail");
+    if (!detail.empty()) out += client_dot + detail;
+    printf("%s\n", out.c_str());
+  } else {
+    printf("%s\n", line.c_str());
+  }
+  fflush(stdout);
+}
+
 // One request to the operator API, the token in a bearer header. Fills `status` and `body` (the whole answer, or for `stream` what has arrived when the
-// server closes, written to stdout as it comes). False when nothing answers.
-static bool api_request(const std::string& socket_path, const std::string& token, const std::string& method, const std::string& path, int& status, std::string& body, bool stream = false) {
+// server closes, written to stdout as it comes; `stream_text` formats each NDJSON line of `tail` as text instead of copying the JSON). False when nothing answers.
+static bool api_request(const std::string& socket_path, const std::string& token, const std::string& method, const std::string& path, int& status, std::string& body, bool stream = false, bool stream_text = false) {
   status = 0;
   body.clear();
   sockaddr_un a{};
@@ -1518,7 +1731,19 @@ static bool api_request(const std::string& socket_path, const std::string& token
   if (connect(fd, (sockaddr*)&a, sizeof(a))) { close(fd); return false; }
   const std::string req = method + " " + path + " HTTP/1.1\r\nHost: sproutd\r\nAuthorization: Bearer " + token + "\r\nConnection: close\r\n\r\n";
   if (send(fd, req.data(), req.size(), MSG_NOSIGNAL) != (ssize_t)req.size()) { close(fd); return false; }
-  std::string in;
+  std::string in, stream_pending;
+  auto stream_out = [&](const char* data, size_t len) {
+    if (!stream_text) { fwrite(data, 1, len, stdout); fflush(stdout); return; }
+    stream_pending.append(data, len);
+    for (;;) {
+      const size_t nl = stream_pending.find('\n');
+      if (nl == std::string::npos) break;
+      std::string line = stream_pending.substr(0, nl);
+      stream_pending.erase(0, nl + 1);
+      if (!line.empty() && line.back() == '\r') line.pop_back();
+      if (!line.empty()) client_tail_line(line);
+    }
+  };
   size_t head_end = std::string::npos;
   const double until = mono() + 120;
   for (;;) {
@@ -1530,8 +1755,13 @@ static bool api_request(const std::string& socket_path, const std::string& token
     in.append(buf, (size_t)n);
     if (head_end == std::string::npos && (head_end = in.find("\r\n\r\n")) != std::string::npos) {
       status = (int)strtol(in.c_str() + std::min<size_t>(9, in.size()), nullptr, 10);
-      if (stream && status == 200) { fwrite(in.data() + head_end + 4, 1, in.size() - head_end - 4, stdout); fflush(stdout); in.clear(); head_end = 0; continue; }
-    } else if (stream && status == 200) { fwrite(in.data(), 1, in.size(), stdout); fflush(stdout); in.clear(); }
+      if (stream && status == 200) { stream_out(in.data() + head_end + 4, in.size() - head_end - 4); in.clear(); head_end = 0; continue; }
+    } else if (stream && status == 200) { stream_out(in.data(), in.size()); in.clear(); }
+  }
+  if (stream && status == 200 && stream_text && !stream_pending.empty()) {
+    if (stream_pending.back() == '\r') stream_pending.pop_back();
+    if (!stream_pending.empty()) client_tail_line(stream_pending);
+    stream_pending.clear();
   }
   close(fd);
   if (head_end == std::string::npos) return false;
@@ -1590,52 +1820,101 @@ static std::string mib_text(long kib) {
   return b;
 }
 
+// One row of a reload as a status line: deployed and unchanged on stdout, refused and rolled back on stderr with the reason.
+static bool client_reload_row(const sproutd::Json& row, const std::string& fallback_id = "") {
+  const std::string id = client_json_string(row, "id", fallback_id);
+  const std::string result = client_json_string(row, "result", "unchanged");
+  const std::string version = client_json_string(row, "version");
+  const std::string reason = client_json_string(row, "reason");
+  const bool ok = result == "deployed" || result == "unchanged";
+  const std::string step = result == "rolled_back" ? "rolled back" : result;
+  std::string value = id;
+  if (ok && !version.empty()) value += client_dot + version;
+  if (ok) client_step_ok(step, value);
+  else {
+    client_step_fail(step, value);
+    if (!reason.empty()) fprintf(stderr, "  %s\n", reason.c_str());
+  }
+  const sproutd::Json* warnings = row.get("warnings");
+  if (warnings && warnings->type == sproutd::Json::Arr) {
+    for (const auto& w : warnings->a) {
+      if (w.type != sproutd::Json::Obj) continue;
+      const std::string kind = client_json_string(w, "kind");
+      const std::string why = client_json_string(w, "reason");
+      if (kind == "port") client_warning("port " + std::to_string(client_json_num(w, "port")) + " refused: " + why);
+      else client_warning(why.empty() ? kind : why);
+    }
+  }
+  return ok;
+}
+
 static int client_main(const std::string& command, int argc, char** argv) {
   // The state of the serve in the working directory: the new default, or the one an earlier sproutd made (whichever has a token).
   std::string state = getenv("SPROUTD_STATE") ? getenv("SPROUTD_STATE") : is_file("./.wrangler/state/sproutd/admin.token") || !is_file("./.sproutd/admin.token") ? "./.wrangler/state/sproutd" : "./.sproutd";
   std::vector<std::string> rest;
+  bool as_json = false;
   for (int i = 2; i < argc; i++) {
     if (!strcmp(argv[i], "--state") && i + 1 < argc) state = argv[++i];
+    else if (!strcmp(argv[i], "--json")) as_json = true;
     else rest.push_back(argv[i]);
   }
   state = absolute(state);
   const std::string socket_path = find_admin(state), token_path = state + "/admin.token";
-  auto fail = [&](const std::string& why) { fprintf(stderr, "sproutd: %s (state %s)\n", why.c_str(), state.c_str()); return 1; };
-  if (command == "token" && rest.empty()) {
-    if (!is_file(token_path)) return fail("no admin token yet: start `sproutd serve` once");
+  auto fail = [&](const std::string& why) { client_error(why); return 1; };
+  if (command == "token" && rest.empty() && !as_json) {
+    if (!is_file(token_path)) return fail("no admin token yet: start `sproutd serve` in this folder first");
     printf("%s\n", token_path.c_str());  // the path only: the token is not printed
     return 0;
   }
   std::string token;
-  if (!read_file(token_path, token, 256)) return fail("cannot read the admin token " + token_path + " (start `sproutd serve` once, and run this as the same user)");
+  if (!read_file(token_path, token, 256)) return fail("cannot read the admin token " + token_path + " (start `sproutd serve` in this folder first, and run this as the same user)");
   while (!token.empty() && (token.back() == '\n' || token.back() == '\r')) token.pop_back();
   int status = 0;
   std::string body;
-  auto call = [&](const char* method, const std::string& path, bool stream = false) {
-    if (!api_request(socket_path, token, method, path, status, body, stream)) { fail("no serve answers on " + socket_path); return false; }
+  auto call = [&](const char* method, const std::string& path, bool stream = false, bool stream_text = false) {
+    if (!api_request(socket_path, token, method, path, status, body, stream, stream_text)) { fail("no serve answers on " + socket_path); return false; }
     if (status == 401) { fail("the admin token was refused (" + token_path + " is not the token of the serve on " + socket_path + ")"); return false; }
     return true;
   };
   auto field = [&](const sproutd::Json& j, const char* name) -> const sproutd::Json* { return j.get(name); };
-  auto parse = [&](sproutd::Json& j) { std::string why; if (!sproutd::parse_jsonc(body, j, why)) { fail("the answer was not JSON: " + why); return false; } return true; };
+  auto parse = [&](sproutd::Json& j) { std::string why; if (!sproutd::parse_jsonc(body, j, why)) { client_error("the answer was not JSON: " + why); return false; } return true; };
   if (command == "health" || command == "status") {
-    if (!call("GET", "/status")) { printf("{\"ok\":false}\n"); return 1; }
-    if (status != 200) { printf("{\"ok\":false}\n"); return 1; }
-    if (command == "status") { printf("%s\n", body.c_str()); return 0; }
+    if (!call("GET", "/status")) { if (as_json) printf("{\"ok\":false}\n"); return 1; }
+    if (status != 200) {
+      if (as_json) { printf("{\"ok\":false}\n"); return 1; }
+      client_api_error(status, body);
+      return 1;
+    }
+    if (command == "status") {
+      if (as_json) { printf("%s\n", body.c_str()); return 0; }
+      sproutd::Json j;
+      if (!parse(j)) return 1;
+      const std::string listen = client_json_string(j, "listen");
+      const long apps = client_json_num(j, "apps"), uptime = client_json_num(j, "uptime_s");
+      client_header(client_version(argv[0]), "serving " + client_plural((size_t)apps, "app", "apps") + " on " + listen + client_dot + "up " + std::to_string(uptime) + " s");
+      const std::string state_text = client_json_string(j, "state");
+      if (!state_text.empty()) client_block("state", state_text);
+      client_block("isolation", client_isolation(client_json_string(j, "isolation", "unknown")));
+      return 0;
+    }
     sproutd::Json j;
     if (!parse(j)) return 1;
     const sproutd::Json *apps = field(j, "apps"), *awake = field(j, "awake"), *iso = field(j, "isolation");
-    printf("{\"ok\":true,\"apps\":%d,\"awake\":%d,\"isolation\":%s}\n", apps ? (int)apps->n : 0, awake ? (int)awake->n : 0, Serve::jstr(iso ? iso->s : "unknown").c_str());
+    if (as_json) {
+      printf("{\"ok\":true,\"apps\":%d,\"awake\":%d,\"isolation\":%s}\n", apps ? (int)apps->n : 0, awake ? (int)awake->n : 0, Serve::jstr(iso ? iso->s : "unknown").c_str());
+      return 0;
+    }
+    client_step_ok("healthy", client_plural((size_t)(apps ? apps->n : 0), "app", "apps") + ", " + std::to_string((long)(awake ? awake->n : 0)) + " awake");
+    client_block("isolation", client_isolation(iso ? iso->s : "unknown"));
     return 0;
   }
   if (command == "list") {
     // Default: APP, STATE, PID and MEMORY (PSS in MiB), and one total line. --verbose adds the version and the hostnames and the closing `ok N`
     // line (SPROUTD_VERBOSE=1 does the same, as for serve). --json is one document with every field.
     const char* env = getenv("SPROUTD_VERBOSE");
-    bool verbose = env && !strcmp(env, "1"), as_json = false;
+    bool verbose = env && !strcmp(env, "1");
     for (const auto& r : rest) {
       if (r == "--verbose") verbose = true;
-      else if (r == "--json") as_json = true;
       else { usage(); return 2; }
     }
     if (!call("GET", "/status")) return 1;
@@ -1729,34 +2008,76 @@ static int client_main(const std::string& command, int argc, char** argv) {
   }
   if (command == "isolation" && rest.empty()) {
     if (!call("GET", "/status")) return 1;
+    if (status != 200) {
+      if (as_json) { fprintf(stderr, "%s\n", body.c_str()); return 1; }
+      client_api_error(status, body);
+      return 1;
+    }
     sproutd::Json j;
-    if (status != 200 || !parse(j)) return 1;
+    if (!parse(j)) return 1;
     const sproutd::Json* iso = field(j, "isolation");
-    printf("ok isolation %s\n", iso ? iso->s.c_str() : "unknown");
+    const std::string iso_text = iso && iso->type == sproutd::Json::Str ? iso->s : "unknown";
+    if (as_json) { printf("{\"ok\":true,\"isolation\":%s}\n", Serve::jstr(iso_text).c_str()); return 0; }
+    client_step_ok("isolation", client_isolation(iso_text));
     return 0;
   }
   if (command == "logs" && (rest.size() == 1 || rest.size() == 2)) {
     if (!call("GET", "/logs/" + rest[0] + (rest.size() == 2 ? "?lines=" + rest[1] : ""))) return 1;
-    if (status != 200) { fprintf(stderr, "sproutd: %s\n", body.c_str()); return 1; }
-    printf("ok %s\n", body.c_str());
+    if (status != 200) {
+      if (as_json) { fprintf(stderr, "%s\n", body.c_str()); return 1; }
+      client_api_error(status, body, rest[0]);
+      return 1;
+    }
+    if (as_json) { printf("%s\n", body.c_str()); return 0; }
+    sproutd::Json j;
+    if (!parse(j)) return 1;
+    if (j.type == sproutd::Json::Arr) {
+      for (const auto& line : j.a) if (line.type == sproutd::Json::Str) fprintf(stdout, "%s\n", line.s.c_str());
+    }
     return 0;
   }
   if (command == "reload" && rest.size() <= 1) {
     // `reload` rescans every app. `reload ID` reloads that app and exits 0 for "deployed" or "unchanged", 1 for "refused" or "rolled_back" (the row is printed either way).
     if (!call("POST", rest.empty() ? "/reload" : "/reload/" + rest[0])) return 1;
-    printf("%s\n", body.c_str());
-    if (status != 200 || rest.empty()) return status == 200 ? 0 : 1;
+    if (as_json) {
+      printf("%s\n", body.c_str());
+      if (status != 200 || rest.empty()) return status == 200 ? 0 : 1;
+      sproutd::Json j;
+      if (!parse(j)) return 1;
+      const sproutd::Json* result = field(j, "result");
+      return result && result->type == sproutd::Json::Str && (result->s == "deployed" || result->s == "unchanged") ? 0 : 1;
+    }
+    if (status != 200) {
+      client_api_error(status, body, rest.empty() ? "" : rest[0]);
+      return 1;
+    }
     sproutd::Json j;
     if (!parse(j)) return 1;
-    const sproutd::Json* result = field(j, "result");
-    return result && (result->s == "deployed" || result->s == "unchanged") ? 0 : 1;
+    if (rest.empty()) {
+      const sproutd::Json* results = field(j, "results");
+      bool any = false;
+      if (results && results->type == sproutd::Json::Arr) {
+        for (const auto& row : results->a) {
+          if (row.type != sproutd::Json::Obj) continue;
+          client_reload_row(row);
+          any = true;
+        }
+      }
+      if (!any) client_step_ok("reloaded", "no apps");
+      return 0;
+    }
+    return client_reload_row(j, rest[0]) ? 0 : 1;
   }
   if (command == "tail" && !rest.empty()) {
     // Follows until the serve closes or this process is stopped.
     std::string ids;
     for (const auto& r : rest) ids += (ids.empty() ? "" : ",") + r;
-    if (!call("GET", "/tail/" + ids, true)) return 1;
-    if (status != 200) { fprintf(stderr, "sproutd: %s\n", body.c_str()); return 1; }
+    if (!call("GET", "/tail/" + ids, true, !as_json)) return 1;
+    if (status != 200) {
+      if (as_json) { fprintf(stderr, "%s\n", body.c_str()); return 1; }
+      client_api_error(status, body, rest.size() == 1 ? rest[0] : "");
+      return 1;
+    }
     return 0;
   }
   usage();

@@ -151,7 +151,14 @@ try {
   const mode = (p: string) => lstatSync(p).mode & 0o777;
   check("the admin socket is 0600 in a 0700 directory", mode(sock) === 0o600 && mode(resolve(sock, "..")) === 0o700, `${mode(sock).toString(8)} ${mode(resolve(sock, "..")).toString(8)}`);
   const health = cli(s.state, "health");
-  check("health: ok, with the apps and the isolation", health.status === 0 && JSON.parse(health.stdout).ok === true && JSON.parse(health.stdout).apps === 6 && /shared-uid/.test(JSON.parse(health.stdout).isolation), health.stdout + health.stderr);
+  check("health: a check mark line with the apps and awake count, then the isolation phrase", health.status === 0 && /^✓ healthy\s+6 apps, \d+ awake$/m.test(health.stdout) && /^  isolation  shared user, open mode \(not running: .*\)$/m.test(health.stdout) && !health.stdout.includes("{"), health.stdout + health.stderr);
+  const healthJson = cli(s.state, "health", "--json");
+  check("health --json: the old JSON object with ok, apps, awake and the raw isolation", healthJson.status === 0 && JSON.parse(healthJson.stdout).ok === true && JSON.parse(healthJson.stdout).apps === 6 && /shared-uid/.test(JSON.parse(healthJson.stdout).isolation), healthJson.stdout + healthJson.stderr);
+  const statusText = cli(s.state, "status");
+  check("status: a check mark header with the version, app count, listen address and uptime, then state and isolation blocks", statusText.status === 0 && /^✓ sproutd (unknown|\S+)   serving 6 apps on 127\.0\.0\.1:\d+ · up \d+ s$/m.test(statusText.stdout) && new RegExp(`^  state      ${s.state.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`, "m").test(statusText.stdout) && /^  isolation  shared user, open mode \(not running: .*\)$/m.test(statusText.stdout), statusText.stdout + statusText.stderr);
+  const statusJson = cli(s.state, "status", "--json");
+  const statusDoc = (() => { try { return JSON.parse(statusJson.stdout); } catch { return null; } })();
+  check("status --json: the old /status JSON document", statusJson.status === 0 && statusDoc?.ok === true && statusDoc.listen === `127.0.0.1:${s.port}` && statusDoc.apps === 6 && typeof statusDoc.isolation === "string", statusJson.stdout.slice(0, 300));
   // `list` is a short table: APP, STATE, PID and MEMORY (PSS in MiB, empty while asleep) and one total line; the version and the hostnames and `ok N` are behind --verbose,
   // and --json has every field. An app may be awake or asleep here (the reap delay is short), so every row is checked against its own state.
   const parseList = (out: string) => { const lines = out.split("\n").filter(Boolean); return { header: lines[0] ?? "", total: lines[lines.length - 1] ?? "", rows: lines.slice(1, -1).map((l) => l.trim().split(/\s+/)) }; };
@@ -182,7 +189,8 @@ try {
   }
   check("list: an app that answered is awake with its worker's pid and a MiB figure, and the total counts at least it", !!woke && woke[2] === wokePid && Number(woke[3]) > 0 && /^total \(sproutd \+ [1-9]\d* apps? awake\): [1-9]\d*(\.\d)? MiB$/.test(wokeTotal), `${woke?.join(" ")} / ${wokePid} / ${wokeTotal}`);
   const logs = cli(s.state, "logs", "hello", "5");
-  check("logs answers for an app", logs.status === 0 && logs.stdout.startsWith("ok ["), logs.stdout + logs.stderr);
+  const logsJson = cli(s.state, "logs", "hello", "5", "--json");
+  check("logs answers for an app as text lines, and --json as the JSON array", logs.status === 0 && !logs.stdout.startsWith("ok ") && logs.stdout !== "ok []\n" && logsJson.status === 0 && Array.isArray(JSON.parse(logsJson.stdout)), logs.stdout + logs.stderr + logsJson.stdout);
 
   // ---- 2b. the operator API: a token, and the minimal routes ----
   const token = tokenOf(s.state);
@@ -231,7 +239,7 @@ try {
   check("another app was not touched", (await g("blog.test")).body === "blog v1");
 
   // ---- 4. sleeping apps ----
-  const awake = () => JSON.parse(cli(s.state, "health").stdout).awake as number;
+  const awake = () => JSON.parse(cli(s.state, "health", "--json").stdout).awake as number;
   check("idle apps go to sleep (reap-ms 1500)", await until("asleep", () => awake() === 0, 15000), `awake=${awake()}`);
   check("a sleeping app wakes on its first request", (await g("hello.test")).body === "hello v1" && awake() >= 1);
 
@@ -473,7 +481,7 @@ try {
   try {
     const dflt = join(proj, ".wrangler/state/sproutd");
     const inCwd = spawnSync(sproutd, ["health"], { encoding: "utf8", timeout: 20000, cwd: proj });
-    check("the default state is PROJECT/.wrangler/state/sproutd (0700), and 'sproutd health' in PROJECT finds it", f3.up && existsSync(join(dflt, "admin.token")) && (lstatSync(dflt).mode & 0o077) === 0 && inCwd.status === 0 && JSON.parse(inCwd.stdout).ok === true, f3.stderr().slice(0, 300) + inCwd.stdout + inCwd.stderr);
+    check("the default state is PROJECT/.wrangler/state/sproutd (0700), and 'sproutd health' in PROJECT finds it", f3.up && existsSync(join(dflt, "admin.token")) && (lstatSync(dflt).mode & 0o077) === 0 && inCwd.status === 0 && /^✓ healthy\s+/m.test(inCwd.stdout), f3.stderr().slice(0, 300) + inCwd.stdout + inCwd.stderr);
     check("no .sproutd is made beside it", !existsSync(join(proj, ".sproutd")));
   } finally { f3.child.kill("SIGTERM"); await f3.child.exited; }
   const old = join(scratch, "oldproj");
@@ -485,7 +493,7 @@ try {
   try {
     check("an existing PROJECT/.sproutd is kept (its data is the apps' data) and the move is suggested", f4.up && existsSync(join(old, ".sproutd/admin.token")) && !existsSync(join(old, ".wrangler")) && f4.stderr().includes("from an earlier sproutd"), f4.stderr().slice(0, 400));
     const inCwd = spawnSync(sproutd, ["health"], { encoding: "utf8", timeout: 20000, cwd: old });
-    check("and the small commands in PROJECT find that one", inCwd.status === 0 && JSON.parse(inCwd.stdout).ok === true, inCwd.stdout + inCwd.stderr);
+    check("and the small commands in PROJECT find that one", inCwd.status === 0 && /^✓ healthy\s+/m.test(inCwd.stdout), inCwd.stdout + inCwd.stderr);
   } finally { f4.child.kill("SIGTERM"); await f4.child.exited; }
 
   // /ready and the polite stop. The probe carries an IP as its Host, which no app route claims.
@@ -723,7 +731,7 @@ try {
     rmSync(join(pub, "new.txt"));
     check("a file removed while serving is gone at once", (await raw(p, "GET /new.txt")).status === 200 && text(await raw(p, "GET /new.txt")) === "site v1");
     // Serving a file does not wake the app: it sleeps while the files keep coming.
-    const awakeNow = () => JSON.parse(cli(a.state, "health").stdout).awake as number;
+    const awakeNow = () => JSON.parse(cli(a.state, "health", "--json").stdout).awake as number;
     check("the app falls asleep (reap-ms 1500) and static files are served without waking it", await until("asleep", () => awakeNow() === 0, 15000) && text(await raw(p, "GET /about")) === "<h1>about</h1>" && (await raw(p, "GET /style.css")).status === 200 && awakeNow() === 0, `awake=${awakeNow()}`);
     check("and the worker still wakes for a path that is not a file", text(await raw(p, "GET /missing")) === "site v1" && awakeNow() >= 1);
     // A change in the wrangler file is live: no restart.
@@ -788,7 +796,9 @@ try {
       !/isolation|admin API|sandbox:|open provider|build\.json|state /.test(q.stderr()), q.stderr().slice(0, 400));
     check("the output has no colour", noColour(q.stderr()));
     check("the app still answers, and the admin socket is there", (await get(q.port, "hello.test", "/")).body === "hello v1" && existsSync(join(q.state, "admin.path")));
-    check("the isolation is still asked for with the admin verb", /isolation shared-uid/.test(cli(q.state, "isolation").stdout), cli(q.state, "isolation").stdout);
+    const iso = cli(q.state, "isolation");
+    const isoJson = cli(q.state, "isolation", "--json");
+    check("isolation prints the phrase once (no 'ok isolation isolation'), and --json has the raw report", /^✓ isolation\s+shared user, open mode \(not running: .*\)$/m.test(iso.stdout) && !iso.stdout.includes("ok isolation") && !iso.stdout.includes("isolation isolation") && isoJson.status === 0 && JSON.parse(isoJson.stdout).isolation.includes("shared-uid"), iso.stdout + isoJson.stdout);
   } finally { await q.stop().catch(() => 0); }
 
   const v = await serve(["--rescan-ms", "200"], root);  // serve() adds --verbose
@@ -871,7 +881,8 @@ try {
     const same = await reload("rel");
     check("a second reload of the same folder is unchanged", same.json?.result === "unchanged" && same.json.version === vidOf("rel r3"), same.text);
     const cliOk = cli(stateDir, "reload", "rel");
-    check("`sproutd reload ID` prints the row and exits 0 for unchanged", cliOk.status === 0 && JSON.parse(cliOk.stdout).result === "unchanged", `${cliOk.status} ${cliOk.stdout}`);
+    const cliOkJson = cli(stateDir, "reload", "rel", "--json");
+    check("`sproutd reload ID` prints a check mark row and exits 0 for unchanged, and --json prints the old row", cliOk.status === 0 && /^✓ unchanged\s+rel\b/m.test(cliOk.stdout) && cliOkJson.status === 0 && JSON.parse(cliOkJson.stdout).result === "unchanged", `${cliOk.status} ${cliOk.stdout} ${cliOkJson.stdout}`);
     check("an unknown app is a 404", (await reload("nope")).status === 404 && (await api(stateDir, "POST", "/reload/bad%20id")).status === 400);
     const building = await reload("building");
     check("a folder with no module yet is refused with the reason", building.status === 200 && building.json?.result === "refused" && /no module\.so/.test(building.json.reason), building.text);
@@ -882,7 +893,8 @@ try {
     const refused = await reload("rel");
     const cliRefused = cli(stateDir, "reload", "rel");
     check("a module that fails to load is refused, the old version keeps serving, and the row says why", refused.json?.result === "refused" && /rejected|previous worker retained/.test(refused.json.reason) && refused.json.version === vidOf("rel r3") && (await g("rel.test")).body === "rel r3", refused.text);
-    check("a refused build is said once, not tried again, and `sproutd reload ID` exits 1", (await reload("rel")).json?.result === "refused" && (r.stderr().match(/deploy of rel \S+ refused/g) ?? []).length === 1 && cliRefused.status === 1, cliRefused.stdout);
+    const cliRefusedJson = cli(stateDir, "reload", "rel", "--json");
+    check("a refused build is said once, not tried again, and `sproutd reload ID` exits 1 with a cross mark on stderr and --json keeps the row", (await reload("rel")).json?.result === "refused" && (r.stderr().match(/deploy of rel \S+ refused/g) ?? []).length === 1 && cliRefused.status === 1 && cliRefused.stdout === "" && /^✗ refused\s+rel$/m.test(cliRefused.stderr) && cliRefusedJson.status === 1 && JSON.parse(cliRefusedJson.stdout).result === "refused", cliRefused.stdout + cliRefused.stderr + cliRefusedJson.stdout);
     ship("rel", "r5", "rel r5");
 
     // Reload of one app leaves the others alone: other's switch is not applied by the reload of rel (its own scan takes it up after).
@@ -946,7 +958,8 @@ try {
         const again = await reload(name);
         check(`${label} POST /reload/ID says rolled_back with the reason, and does not deploy`, again.json?.result === "rolled_back" && /requests failed/.test(again.json.reason) && again.json.version === vidOf("good v1") && redeploys(name, vidOf("fail v2")) === 1, again.text);
         const cliRb = cli(stateDir, "reload", name);
-        check(`${label} \`sproutd reload ID\` exits 1 for rolled_back`, cliRb.status === 1 && JSON.parse(cliRb.stdout).result === "rolled_back", cliRb.stdout);
+        const cliRbJson = cli(stateDir, "reload", name, "--json");
+        check(`${label} \`sproutd reload ID\` exits 1 for rolled_back with a cross mark on stderr and --json keeps the row`, cliRb.status === 1 && /^✗ rolled back\s+/m.test(cliRb.stderr) && cliRbJson.status === 1 && JSON.parse(cliRbJson.stdout).result === "rolled_back", cliRb.stdout + cliRb.stderr + cliRbJson.stdout);
         // What a deploy tool does after "rolled back": relink to the previous release. Nothing is deployed, the app is unchanged.
         const deploysBefore = (r.stderr().match(/redeployed /g) ?? []).length;
         point(name, "p1");
@@ -1126,6 +1139,105 @@ function keepAlive(port: number) {
   try {
     check("a loopback serve prints no public-bind warning", !rl.stderr().includes("listening beyond this machine"));
   } finally { await rl.stop().catch(() => 0); }
+}
+
+// ---- 16. the client commands' text output and --json, against a fake operator API ----
+{
+  const fakeDir = join(scratch, "client-fake");
+  mkdirSync(fakeDir);
+  const fakeSock = join(fakeDir, "api.sock");
+  const fakeToken = randomBytes(32).toString("hex");
+  writeFileSync(join(fakeDir, "admin.token"), fakeToken + "\n", { mode: 0o600 });
+  writeFileSync(join(fakeDir, "admin.path"), fakeSock + "\n");
+  writeFileSync(join(scratch, "bin/VERSION"), "2026.12.14\n");
+  const send = (res: http.ServerResponse, code: number, body: string, type = "application/json") => {
+    res.writeHead(code, { "Content-Type": type, "Content-Length": Buffer.byteLength(body), "Connection": "close" });
+    res.end(body);
+  };
+  const json = (res: http.ServerResponse, code: number, value: unknown) => send(res, code, JSON.stringify(value) + "\n");
+  const fake = http.createServer((req, res) => {
+    if (req.headers.authorization !== `Bearer ${fakeToken}`) return json(res, 401, { error: "a bearer token is required" });
+    const url = req.url ?? "/";
+    if (req.method === "GET" && url === "/status") return json(res, 200, { ok: true, pid: 11285, daemon: 11322, uptime_s: 1, listen: "127.0.0.1:8787", state: "/home/user/work/hello/.wrangler/state/sproutd", isolation: "isolation shared-uid missing=uid-per-app,landlock-abi-4,seccomp,cgroup,disk-quota", targets: ["/home/user/work/hello"], apps: 1, awake: 0 });
+    if (req.method === "GET" && url === "/logs/nosuch") return json(res, 404, { error: "error unknown app" });
+    if (req.method === "GET" && url === "/logs/empty") return json(res, 200, []);
+    if (req.method === "GET" && url.startsWith("/logs/hello")) return json(res, 200, ["@1795452909448 hello line one", "@1795452909449 second line"]);
+    if (req.method === "POST" && url === "/reload/nosuch") return json(res, 404, { ok: false, id: "nosuch", error: "no app with this id in the folders sproutd serve watches" });
+    if (req.method === "POST" && url === "/reload/rel") return json(res, 200, { ok: true, id: "rel", version: "a14f9dc562ac8cd2", result: "unchanged", reason: null, warnings: [] });
+    if (req.method === "POST" && url === "/reload/warn") return json(res, 200, { ok: true, id: "warn", version: "b14f9dc562ac8cd2", result: "deployed", reason: null, warnings: [{ kind: "port", port: 9001, reason: "held by app \"aa\"; app \"warn\" cannot have it" }] });
+    if (req.method === "POST" && url === "/reload/bad") return json(res, 200, { ok: true, id: "bad", version: null, result: "refused", reason: "the module did not load", warnings: [] });
+    if (req.method === "POST" && url === "/reload") return json(res, 200, { ok: true, apps: 2, results: [{ id: "rel", version: "a14f9dc562ac8cd2", result: "unchanged", reason: null, warnings: [] }, { id: "bad", version: null, result: "refused", reason: "the module did not load", warnings: [] }] });
+    if (req.method === "GET" && url === "/tail/nosuch") return json(res, 404, { error: "error unknown app nosuch" });
+    if (req.method === "GET" && url === "/tail/hello") {
+      const events = [
+        { type: "log", app: "hello", ts: 1, message: "hello from app" },
+        { type: "request", app: "hello", ts: 2, event: "fetch", method: "GET", url: "http://hello.test/", status: 200, outcome: "ok", ms: 5.2, cpu: 0.412 },
+        { type: "exception", app: "hello", ts: 3, message: "worker crashed" },
+      ].map((e) => JSON.stringify(e) + "\n").join("");
+      return send(res, 200, events, "application/x-ndjson");
+    }
+    json(res, 404, { error: "no such route" });
+  });
+  await new Promise<void>((done) => fake.listen(fakeSock, done));
+  try {
+    const fc = async (...argv: string[]) => {
+      const p = Bun.spawn([sproutd, ...argv, "--state", fakeDir], { stdout: "pipe", stderr: "pipe" });
+      const [stdout, stderr, status] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text(), p.exited]);
+      return { stdout, stderr, status };
+    };
+    const row = (mark: string, step: string, value: string) => `${mark} ${step.padEnd(17)}${value}`;
+    const st = await fc("status");
+    const stLines = st.stdout.split("\n");
+    check("status text: header, state and isolation blocks, no colour when piped", st.status === 0 && st.stderr === "" && stLines[0] === "✓ sproutd 2026.12.14   serving 1 app on 127.0.0.1:8787 · up 1 s" && stLines[1] === "  state      /home/user/work/hello/.wrangler/state/sproutd" && stLines[2] === "  isolation  shared user, open mode (not running: uid per app, landlock, seccomp, cgroup, disk quota)" && !st.stdout.includes("\x1b"), JSON.stringify(st.stdout));
+    const stj = await fc("status", "--json");
+    const stjd = (() => { try { return JSON.parse(stj.stdout); } catch { return null; } })();
+    check("status --json: the old /status JSON document", stj.status === 0 && stjd?.ok === true && stjd.pid === 11285 && stjd.uptime_s === 1 && stjd.listen === "127.0.0.1:8787" && stjd.apps === 1 && stjd.isolation === "isolation shared-uid missing=uid-per-app,landlock-abi-4,seccomp,cgroup,disk-quota", stj.stdout);
+    const he = await fc("health");
+    check("health text: a check mark line and the isolation block", he.status === 0 && he.stdout === row("✓", "healthy", "1 app, 0 awake") + "\n  isolation  shared user, open mode (not running: uid per app, landlock, seccomp, cgroup, disk quota)\n", JSON.stringify(he.stdout));
+    const hej = await fc("health", "--json");
+    check("health --json: the old compact JSON object", hej.status === 0 && JSON.stringify(JSON.parse(hej.stdout)) === JSON.stringify({ ok: true, apps: 1, awake: 0, isolation: "isolation shared-uid missing=uid-per-app,landlock-abi-4,seccomp,cgroup,disk-quota" }), hej.stdout);
+    const ln = await fc("logs", "nosuch");
+    check("logs unknown: cross mark, next line on stderr, exit 1", ln.status === 1 && ln.stdout === "" && ln.stderr === "✗ no app named nosuch\n  next: sproutd list\n", JSON.stringify([ln.stdout, ln.stderr]));
+    const le = await fc("logs", "empty");
+    check("logs empty: nothing on stdout, not ok [], exit 0", le.status === 0 && le.stdout === "" && le.stderr === "", JSON.stringify([le.stdout, le.stderr]));
+    const lh = await fc("logs", "hello");
+    check("logs text: one stored line per line", lh.status === 0 && lh.stdout === "@1795452909448 hello line one\n@1795452909449 second line\n" && lh.stderr === "", JSON.stringify([lh.stdout, lh.stderr]));
+    const lhj = await fc("logs", "hello", "--json");
+    check("logs --json: the JSON array of the answer", lhj.status === 0 && JSON.stringify(JSON.parse(lhj.stdout)) === JSON.stringify(["@1795452909448 hello line one", "@1795452909449 second line"]), lhj.stdout);
+    const rn = await fc("reload", "nosuch");
+    check("reload unknown: cross mark, reason and next line on stderr, exit 1", rn.status === 1 && rn.stdout === "" && rn.stderr === "✗ no app named nosuch in the folders sproutd serve watches\n  next: sproutd list\n", JSON.stringify([rn.stdout, rn.stderr]));
+    const rnj = await fc("reload", "nosuch", "--json");
+    check("reload unknown --json: the old JSON error body on stdout, exit 1", rnj.status === 1 && JSON.parse(rnj.stdout).ok === false && JSON.parse(rnj.stdout).id === "nosuch" && rnj.stdout.includes("no app with this id"), JSON.stringify([rnj.stdout, rnj.stderr]));
+    const rr = await fc("reload", "rel");
+    check("reload ID text: a check mark row with the version", rr.status === 0 && rr.stdout === row("✓", "unchanged", "rel · a14f9dc562ac8cd2") + "\n" && rr.stderr === "", JSON.stringify([rr.stdout, rr.stderr]));
+    const rrj = await fc("reload", "rel", "--json");
+    check("reload ID --json: the old row JSON", rrj.status === 0 && JSON.parse(rrj.stdout).result === "unchanged" && JSON.parse(rrj.stdout).version === "a14f9dc562ac8cd2", rrj.stdout);
+    const rb = await fc("reload", "bad");
+    check("reload refused: cross mark on stderr with the reason, exit 1, nothing on stdout", rb.status === 1 && rb.stdout === "" && rb.stderr === row("✗", "refused", "bad") + "\n  the module did not load\n", JSON.stringify([rb.stdout, rb.stderr]));
+    const rw = await fc("reload", "warn");
+    check("reload with a refused port: a check mark row and a warning on stderr", rw.status === 0 && rw.stdout === row("✓", "deployed", "warn · b14f9dc562ac8cd2") + "\n" && rw.stderr === "! port 9001 refused: held by app \"aa\"; app \"warn\" cannot have it\n", JSON.stringify([rw.stdout, rw.stderr]));
+    const ra = await fc("reload");
+    check("reload all: one row per result, refused on stderr, exit 0", ra.status === 0 && ra.stdout === row("✓", "unchanged", "rel · a14f9dc562ac8cd2") + "\n" && ra.stderr === row("✗", "refused", "bad") + "\n  the module did not load\n", JSON.stringify([ra.stdout, ra.stderr]));
+    const raj = await fc("reload", "--json");
+    check("reload --json: the old results JSON", raj.status === 0 && JSON.parse(raj.stdout).ok === true && JSON.parse(raj.stdout).results?.length === 2, raj.stdout);
+    const iso = await fc("isolation");
+    check("isolation text: the phrase once, no ok isolation isolation", iso.status === 0 && iso.stdout === row("✓", "isolation", "shared user, open mode (not running: uid per app, landlock, seccomp, cgroup, disk quota)") + "\n" && iso.stderr === "", JSON.stringify([iso.stdout, iso.stderr]));
+    const isoj = await fc("isolation", "--json");
+    check("isolation --json: JSON with the raw report", isoj.status === 0 && JSON.parse(isoj.stdout).ok === true && JSON.parse(isoj.stdout).isolation.includes("shared-uid"), isoj.stdout);
+    const tl = await fc("tail", "hello");
+    check("tail text: a log line, a request line and an exception on stderr", tl.status === 0 && tl.stdout === "hello: hello from app\nhello: GET http://hello.test/ 200 ok · 5.2 ms · cpu 0.412 ms\n" && tl.stderr === "✗ hello: worker crashed\n", JSON.stringify([tl.stdout, tl.stderr]));
+    const tlj = await fc("tail", "hello", "--json");
+    const tlLines = tlj.stdout.trim().split("\n").map((l) => JSON.parse(l));
+    check("tail --json: the old NDJSON lines", tlj.status === 0 && tlj.stderr === "" && tlLines.length === 3 && tlLines[0].type === "log" && tlLines[1].type === "request" && tlLines[2].type === "exception", tlj.stdout + tlj.stderr);
+    const tn = await fc("tail", "nosuch");
+    check("tail unknown: cross mark and next line on stderr, exit 1", tn.status === 1 && tn.stdout === "" && tn.stderr === "✗ no app named nosuch\n  next: sproutd list\n", JSON.stringify([tn.stdout, tn.stderr]));
+    const noargs = spawnSync(sproutd, [], { encoding: "utf8", timeout: 20000 });
+    const help = spawnSync(sproutd, ["--help"], { encoding: "utf8", timeout: 20000 });
+    check("the usage line and help text list service", noargs.status === 2 && /service install \[--listen/.test(noargs.stderr) && help.status === 0 && /service install \[--listen/.test(help.stdout), noargs.stderr + help.stdout.slice(0, 400));
+    check("the client text has no em dash or en dash", ![st, he, lh, rr, rw, iso, tl].some((r) => /[\u2014\u2013]/.test(r.stdout + r.stderr)));
+  } finally {
+    await new Promise<void>((done) => fake.close(() => done()));
+  }
 }
 
 rmSync(scratch, { recursive: true, force: true });

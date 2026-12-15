@@ -182,6 +182,10 @@ sproutd logs <id>
 sproutd tail <id>
 ```
 
+`sproutd status` prints one line with the version, the app count, the listen address and the uptime, then `state` and
+`isolation` lines; `sproutd logs` and `sproutd tail` print lines, not JSON. `--json` keeps the JSON of each command
+and an unknown app prints `no app named <id>` with `next: sproutd list`.
+
 `sproutd list` prints one line for each app and a total:
 
 ```
