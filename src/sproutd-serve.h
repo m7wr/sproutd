@@ -165,7 +165,7 @@ struct Options {
   long port = 8787, reap_ms = 300000, memory_mb = -1, cpu_ms = -1, wall_ms = -1, rescan_ms = 1000, grace_ms = 5000;
   // The polite stop (workerd's shutdownDelayMs): after the first SIGTERM the daemon goes on serving this long, with /ready already answering 503, before it drains.
   long shutdown_delay_ms = 5000;
-  bool experimental = false;  // --experimental: accept the partly served wrangler fields (sproutd::field_table, kind P)
+  bool experimental = false;  // --experimental: accept the partly served wrangler fields (sproutd::field_table, kind P) and the experimental assets forms
   // --verbose, or SPROUTD_VERBOSE=1: print what a start also knows (notes about each app, the state directory, the admin API, the isolation report, the open
   // provider's notice). Without it `sproutd serve` prints the serving line, one line per app, and errors: like workerd, which prints nothing at start.
   bool verbose = false;
@@ -232,6 +232,16 @@ static bool read_app(const std::string& dir, const std::string& wrangler_overrid
     const std::string base = d.wrangler.empty() ? dir : dirname_of(d.wrangler);
     std::string where = c.assets.directory[0] == '/' ? c.assets.directory : base + "/" + c.assets.directory;
     if (!is_dir(where)) { problem = (d.wrangler.empty() ? dir : d.wrangler) + ": assets.directory: " + c.assets.directory + ": not a directory (run the build that makes it first)"; return false; }
+    // The working parts of static assets are on by default. `_headers`, `_redirects` and `.assetsignore` are not applied yet (#62): without
+    // --experimental an app whose directory holds one is refused, naming it and the flag; with the flag it is served and the file ignored, as before.
+    if (!experimental) {
+      for (const char* name : {"_headers", "_redirects", ".assetsignore"}) {
+        if (is_file(where + "/" + name)) {
+          problem = (d.wrangler.empty() ? dir : d.wrangler) + ": assets.directory: " + c.assets.directory + ": " + name + " is not applied yet: remove it, or start `sproutd serve --experimental` to serve the files without it";
+          return false;
+        }
+      }
+    }
     assetsrv::Conf ac;
     ac.dir = absolute(where);
     assetsrv::parse_html(c.assets.html, ac.html);
@@ -1198,7 +1208,7 @@ static std::string help_text() {
     "      --data-dir DIR                 Keep state in DIR (default PROJECT/.wrangler/state/sproutd/, PROJECT the first TARGET's directory;\n"
     "      --state DIR                    an existing PROJECT/.sproutd from an earlier sproutd is kept). --state is the same option\n"
     "  -w, --watch                        Reload when files change (always on: accepted for muscle memory)\n"
-    "      --experimental                 Allow the partly served wrangler fields listed below\n"
+    "      --experimental                 Allow the partly served wrangler fields and the experimental static-assets forms listed below\n"
     "      --verbose                      Also print what a start knows: notes about each app, the state directory, the admin API, the isolation\n"
     "                                     report and the open provider's notice (SPROUTD_VERBOSE=1 does the same)\n"
     "      --shutdown-delay-ms N          After the first SIGTERM keep serving N ms (default 5000, 0 to 120000) before the drain;\n"
@@ -1223,9 +1233,11 @@ static std::string help_text() {
     "Binding caveats:\n"
     "  KV, D1, R2, Durable Objects and queues keep their data under STATE/data/ID, private to each app; their names are compiled into the module,\n"
     "  so a name the file adds or drops needs 'sproutboat build' again (serve says which). Vars that are strings and secrets are read at serve time.\n"
-    "  Cron triggers and non-string vars are compiled in. The Cache API is partial and has no wrangler field. Static assets (--experimental) are served by\n"
-    "  sproutd itself from the directory beside the wrangler file, before the worker, and never wake the app; see docs/operations.md, \"Static assets\" for what it does\n"
-    "  and does not do. Apps run with rlimits only\n"
+    "  Cron triggers and non-string vars are compiled in. The Cache API is partial and has no wrangler field. Static assets are served by sproutd itself\n"
+    "  from the directory beside the wrangler file, before the worker, and never wake the app; the files, env.ASSETS, run_worker_first, html_handling and\n"
+    "  not_found_handling work without --experimental. _headers, _redirects, .assetsignore, base_path and other assets.* fields need --experimental\n"
+    "  (and are not applied), and baked assets over the module's static-data budget are refused at build; see docs/operations.md, \"Static assets\".\n"
+    "  Apps run with rlimits only\n"
     "  (no uid, cgroup, Landlock or seccomp): run apps you trust.\n";
 }
 

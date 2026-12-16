@@ -82,7 +82,7 @@ Limits of these numbers:
 | WebSockets | Yes | `WebSocketPair`, `accept`, `send`, `close` and the 101 response from compatibility date 2026-10-30. From 2026-11-01 also outbound `new WebSocket(url)`, `fetch` upgrades, and hibernation (the app is reaped while a Durable Object's sockets stay open). Inbound messages are capped at 32 MiB, as on Cloudflare. |
 | Service bindings, RPC | Yes, same machine | `env.PEER.fetch()` and RPC on a `WorkerEntrypoint` (from compatibility date 2026-11-18) between apps served by the same daemon. Not between hosts. RPC arguments cannot be functions or stubs, and service-binding bodies are buffered. Named entrypoints are not supported: a binding that names an `entrypoint` is refused at build (`named entrypoints are not supported yet`); only the default export is reachable. |
 | Cron, queue consumers, alarms, `waitUntil` | Yes | The daemon runs `triggers.crons` at their UTC minutes (no overlap, no replay of missed minutes) and delivers queue messages and alarms when due, starting a reaped app for each. Apps with only `scheduled()` or `queue()` build. `ctx.waitUntil` keeps the app alive for the work, past an idle reap or a redeploy (the drain cap is 30 s). |
-| Static assets | Partial | Needs `--experimental`; `_headers` and `_redirects` are not applied. Assets are served by the daemon itself from the directory beside the wrangler file, before the worker, and they never wake the app. `directory`, `html_handling` (`auto-trailing-slash`, `force-trailing-slash`, `drop-trailing-slash` and `none`), `not_found_handling` and `run_worker_first` are honoured; any other `html_handling` value makes `sproutd serve` skip the app with a message. `.assetsignore` and `base_path` are not applied either, and `env.ASSETS` reads the copy the build baked into the module. An app that declares `assets` is refused without the flag. |
+| Static assets | Partial | Served by default for the working parts: a plain `sproutd serve` (and `sproutd service install`) serves the files in `assets.directory` and nested files, a Worker with `env.ASSETS`, `binding`, `html_handling`, `not_found_handling` and `run_worker_first`. Still experimental, refused without `--experimental` with a message naming the file or field and the flag, and not applied when the flag is given: `_headers`, `_redirects` and `.assetsignore` (#62), `assets.base_path` and other `assets.*` fields; large static files over the app's 526,128-byte static-data budget (#23) are refused at build naming `assets.directory`. Assets are served by the daemon itself from the directory beside the wrangler file, before the worker, and they never wake the app. `directory`, `html_handling` (`auto-trailing-slash`, `force-trailing-slash`, `drop-trailing-slash` and `none`), `not_found_handling` and `run_worker_first` are honoured; any other `html_handling` value makes `sproutd serve` skip the app with a message. `env.ASSETS` reads the copy the build baked into the module. |
 | Cache API | Partial | `caches.default` and `caches.open(name)` with `match`, `put`, `delete`. The cache key is the URL with a fixed `GET` prefix, so `cache.match()` of a POST returns the cached GET response where workerd misses, and `cache.put()` refuses anything but GET. `Vary` is ignored, only text bodies are stored, and there is no wrangler field for it. |
 | HTMLRewriter | Partial | Implemented in JavaScript (lol-html is not used). It reads the whole body (buffered) and pseudo-classes such as `:nth-child` throw a `TypeError` when passed to `on()`, as any unsupported selector does. |
 | Analytics Engine | Partial | `writeDataPoint()` is stored in the app's own state, and a sproutd extension `query()` reads it back. Cloudflare's SQL API over a hosted dataset does not exist. |
@@ -245,8 +245,8 @@ static-asset apps need the asset-serving path the harness did not run.
 
 - **WebAssembly.** No app in either corpus used it, so it is untested. There is no
   engine for `wasm_modules`.
-- **Static assets and `env.ASSETS` in the differential harness.** The assets path needs the daemon
-  with `--experimental` and a built asset directory; the harness ran the worker host alone, so
+- **Static assets and `env.ASSETS` in the differential harness.** The assets path needs a daemon
+  that serves them (plain serve for the working parts; the experimental forms need `--experimental`) and a built asset directory; the harness ran the worker host alone, so
   spa-shell, hono-serve-static and d1-starter-sessions-api are not compared.
 - **Node module breadth.** Only the shims listed above are documented. Bun's browser bundler
   inlines other built-ins, and whether each compiles is per package (unverified).
@@ -365,7 +365,7 @@ listed under "Every known refusal reason": still not PASS, for the reasons given
   (`SOCKETS_DATE`, `GUARDED_GLOBALS_DATE`, `OUTBOUND_WEBSOCKET_DATE`) and
   `src/native-fetch-prelude.js` (Cache API, HTMLRewriter), checked on 2026-12-06.
 - Static assets, services and the field table: sproutd `src/sproutd-wrangler.h`,
-  `src/sproutd-serve.h` (`--experimental`, the `assets` caveat), checked on 2026-12-06.
+  `src/sproutd-serve.h` (`assets` served by default; the experimental forms refused without `--experimental`), checked on 2026-12-16.
 - The 1 MiB static-data region: sproutd `build/a21/prepare-dynamic-template.ts`, the generation build.
 - The dynamic-import change: `@sproutboat/runtime` changeset `dynamic-import-resolver.md` and
   `src/wrap.ts`; the direct test and the six apps' next blockers are from the 2026-12-03 follow-up

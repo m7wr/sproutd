@@ -136,28 +136,31 @@ int main() {
     check(!read("{\"name\": \"a\", \"services\": []}", c, e) && e.find("--experimental") != std::string::npos && e.find("services") != std::string::npos, "a partly served field needs --experimental, and says what is missing", e);
     ReadOptions experimental;
     experimental.experimental = true;
+    check(find_field("services")->kind == 'P' && find_field("analytics_engine_datasets")->kind == 'P' && find_field("assets")->kind == 'S', "services and analytics_engine_datasets stay behind --experimental; assets is served by default");
     check(read("{\"name\": \"a\", \"services\": [{\"binding\": \"B\", \"service\": \"b\"}], \"analytics_engine_datasets\": [{\"binding\": \"AE\"}]}", c, e, "f", experimental) && c.services.size() == 1, "--experimental takes them", e);
     check(read("{\"name\": \"a\", \"limits\": {\"cpu_ms\": 10, \"subrequests\": 5}}", c, e) && c.notes.size() == 1 && c.notes[0].find("limits.subrequests") != std::string::npos, "an unapplied limit is said", join(c.notes));
     check(read("{\"name\": \"a\", \"browser\": {\"binding\": \"B\"}, \"workflows\": []}", c, e) && c.notes.size() == 2 && c.notes[0].find("no engine") != std::string::npos, "a product with no engine is noted", join(c.notes));
     check(nearest_field("ab").empty() && nearest_field("zzzzzz").empty(), "no suggestion for a short or a far word");
   }
-  // assets: the block the frontend serves from.
+  // assets: the block the frontend serves from. The working parts need no --experimental; the half-working subfields do.
   {
     AppConfig c;
     std::string e;
     ReadOptions ex;
     ex.experimental = true;
-    check(!read("{\"name\": \"a\", \"assets\": {\"directory\": \"public\"}}", c, e) && e.find("--experimental") != std::string::npos && e.find("assets") != std::string::npos, "assets need --experimental", e);
-    check(read("{\"name\": \"a\", \"main\": \"src/i.ts\", \"assets\": {\"directory\": \"public\", \"binding\": \"ASSETS\"}}", c, e, "f", ex) && c.assets.present && c.assets.directory == "public" && c.assets.binding == "ASSETS" && c.assets.html == "auto-trailing-slash" && c.assets.not_found == "none" && c.assets.worker && !c.assets.first_all && c.assets.first.empty() && c.notes.empty(), "assets: the defaults and a worker", e + join(c.notes));
-    check(read("{\"name\": \"a\", \"assets\": {\"directory\": \"./dist\", \"html_handling\": \"drop-trailing-slash\", \"not_found_handling\": \"single-page-application\"}}", c, e, "f", ex) && !c.assets.worker && c.assets.html == "drop-trailing-slash" && c.assets.not_found == "single-page-application", "assets without main: no worker; both modes read", e);
-    check(read("{\"name\": \"a\", \"main\": \"i.js\", \"assets\": {\"directory\": \"p\", \"run_worker_first\": [\"/api/*\", \"!/api/ok\"]}}", c, e, "f", ex) && c.assets.first.size() == 2 && !c.assets.first_all, "run_worker_first: rules", e);
-    check(read("{\"name\": \"a\", \"main\": \"i.js\", \"assets\": {\"directory\": \"p\", \"run_worker_first\": true}}", c, e, "f", ex) && c.assets.first_all, "run_worker_first: true", e);
-    check(read("{\"name\": \"a\", \"main\": \"i.js\", \"assets\": {\"directory\": \"p\", \"run_worker_first\": [\"/\"]}}", c, e, "f", ex) && c.assets.first.size() == 1 && c.assets.first[0] == "/", "run_worker_first: ['/'] (the root path)", e);
-    check(!read("{\"name\": \"a\", \"assets\": {\"directory\": \"p\", \"run_worker_first\": true}}", c, e, "f", ex) && e.find("needs a Worker") != std::string::npos, "run_worker_first without main is refused", e);
-    check(!read("{\"name\": \"a\", \"main\": \"i.js\", \"assets\": {\"directory\": \"p\", \"run_worker_first\": [\"api/*\"]}}", c, e, "f", ex) && e.find("must start with '/'") != std::string::npos, "a rule without a leading slash is refused", e);
-    check(!read("{\"name\": \"a\", \"assets\": {}}", c, e, "f", ex) && !read("{\"name\": \"a\", \"assets\": []}", c, e, "f", ex) && !read("{\"name\": \"a\", \"assets\": {\"directory\": 3}}", c, e, "f", ex), "assets: a directory is required");
-    check(!read("{\"name\": \"a\", \"assets\": {\"directory\": \"p\", \"html_handling\": \"sometimes\"}}", c, e, "f", ex) && !read("{\"name\": \"a\", \"assets\": {\"directory\": \"p\", \"not_found_handling\": \"redirect\"}}", c, e, "f", ex) && !read("{\"name\": \"a\", \"assets\": {\"directory\": \"p\", \"binding\": \"A B\"}}", c, e, "f", ex) && !read("{\"name\": \"a\", \"main\": \"i.js\", \"assets\": {\"directory\": \"p\", \"run_worker_first\": \"yes\"}}", c, e, "f", ex), "assets: bad modes and names are refused");
-    check(read("{\"name\": \"a\", \"assets\": {\"directory\": \"p\", \"base_path\": \"/x\", \"frob\": 1}}", c, e, "f", ex) && c.notes.size() == 2, "assets: fields that are not served are said", join(c.notes));
+    check(read("{\"name\": \"a\", \"assets\": {\"directory\": \"public\"}}", c, e) && c.assets.present && c.assets.directory == "public" && c.notes.empty(), "assets work without --experimental", e + join(c.notes));
+    check(read("{\"name\": \"a\", \"main\": \"src/i.ts\", \"assets\": {\"directory\": \"public\", \"binding\": \"ASSETS\"}}", c, e) && c.assets.present && c.assets.directory == "public" && c.assets.binding == "ASSETS" && c.assets.html == "auto-trailing-slash" && c.assets.not_found == "none" && c.assets.worker && !c.assets.first_all && c.assets.first.empty() && c.notes.empty(), "assets: the defaults and a worker, by default", e + join(c.notes));
+    check(read("{\"name\": \"a\", \"assets\": {\"directory\": \"./dist\", \"html_handling\": \"drop-trailing-slash\", \"not_found_handling\": \"single-page-application\"}}", c, e) && !c.assets.worker && c.assets.html == "drop-trailing-slash" && c.assets.not_found == "single-page-application", "assets without main: no worker; both modes read", e);
+    check(read("{\"name\": \"a\", \"main\": \"i.js\", \"assets\": {\"directory\": \"p\", \"run_worker_first\": [\"/api/*\", \"!/api/ok\"]}}", c, e) && c.assets.first.size() == 2 && !c.assets.first_all, "run_worker_first: rules", e);
+    check(read("{\"name\": \"a\", \"main\": \"i.js\", \"assets\": {\"directory\": \"p\", \"run_worker_first\": true}}", c, e) && c.assets.first_all, "run_worker_first: true", e);
+    check(read("{\"name\": \"a\", \"main\": \"i.js\", \"assets\": {\"directory\": \"p\", \"run_worker_first\": [\"/\"]}}", c, e) && c.assets.first.size() == 1 && c.assets.first[0] == "/", "run_worker_first: ['/'] (the root path)", e);
+    check(!read("{\"name\": \"a\", \"assets\": {\"directory\": \"p\", \"run_worker_first\": true}}", c, e) && e.find("needs a Worker") != std::string::npos, "run_worker_first without main is refused", e);
+    check(!read("{\"name\": \"a\", \"main\": \"i.js\", \"assets\": {\"directory\": \"p\", \"run_worker_first\": [\"api/*\"]}}", c, e) && e.find("must start with '/'") != std::string::npos, "a rule without a leading slash is refused", e);
+    check(!read("{\"name\": \"a\", \"assets\": {}}", c, e) && !read("{\"name\": \"a\", \"assets\": []}", c, e) && !read("{\"name\": \"a\", \"assets\": {\"directory\": 3}}", c, e), "assets: a directory is required");
+    check(!read("{\"name\": \"a\", \"assets\": {\"directory\": \"p\", \"html_handling\": \"sometimes\"}}", c, e) && !read("{\"name\": \"a\", \"assets\": {\"directory\": \"p\", \"not_found_handling\": \"redirect\"}}", c, e) && !read("{\"name\": \"a\", \"assets\": {\"directory\": \"p\", \"binding\": \"A B\"}}", c, e) && !read("{\"name\": \"a\", \"main\": \"i.js\", \"assets\": {\"directory\": \"p\", \"run_worker_first\": \"yes\"}}", c, e), "assets: bad modes and names are refused");
+    check(!read("{\"name\": \"a\", \"assets\": {\"directory\": \"p\", \"base_path\": \"/x\"}}", c, e) && e.find("assets.base_path") != std::string::npos && e.find("--experimental") != std::string::npos, "assets.base_path needs --experimental and names the field", e);
+    check(!read("{\"name\": \"a\", \"assets\": {\"directory\": \"p\", \"frob\": 1}}", c, e) && e.find("assets.frob") != std::string::npos && e.find("--experimental") != std::string::npos, "another assets.* field needs --experimental and names the field", e);
+    check(read("{\"name\": \"a\", \"assets\": {\"directory\": \"p\", \"base_path\": \"/x\", \"frob\": 1}}", c, e, "f", ex) && c.notes.size() == 2, "assets: with --experimental, fields that are not served are said", join(c.notes));
   }
   // vars and binding names.
   {

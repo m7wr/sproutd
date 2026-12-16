@@ -623,10 +623,10 @@ try {
   put("range.txt", "0123456789");
   symlinkSync(join(outside, "secret.txt"), join(pub, "link.txt"));
   symlinkSync(outside, join(pub, "linkdir"));
-  // Without --experimental the app is refused, naming the flag.
+  // Without --experimental the working assets parts serve, but an assets directory holding `_headers` is refused naming it and the flag.
   const refused = await serve(["--rescan-ms", "200", "--reap-ms", "1500"], root);
   try {
-    check("assets need --experimental: the app is refused and the flag is named", refused.stderr().includes("`assets` is only partly served") && refused.stderr().includes("--experimental") && (await get(refused.port, "site.localhost", "/")).status === 404, refused.stderr().slice(0, 500));
+    check("an assets directory with _headers is refused without --experimental, naming _headers and the flag", refused.stderr().includes("_headers is not applied yet") && refused.stderr().includes("--experimental") && (await get(refused.port, "site.localhost", "/")).status === 404, refused.stderr().slice(0, 500));
   } finally { await refused.stop(); }
   const a = await serve(["--rescan-ms", "200", "--reap-ms", "1500", "--experimental"], root);
   try {
@@ -771,6 +771,72 @@ try {
     app(root, "badrule", "unused", `{"name": "badrule", "main": "x.js", "assets": {"directory": "d", "run_worker_first": ["api/*"]}}`);
     check("a run_worker_first rule without a leading slash is refused and said", await until("badrule", () => a.stderr().includes("must start with '/'"), 15000));
   } finally { await a.stop(); }
+  // Plain `sproutd serve` (no --experimental): the working static-assets features serve, and the half-working forms are refused naming them.
+  {
+    const droot = join(scratch, "apps-assets-default");
+    app(droot, "web", "web v1", `{"name": "web", "main": "x.js", "assets": {"directory": "public", "binding": "ASSETS", "not_found_handling": "404-page", "run_worker_first": ["/api/*"]}}`);
+    const wpub = join(droot, "web", "public");
+    mkdirSync(join(wpub, "blog"), { recursive: true });
+    writeFileSync(join(wpub, "index.html"), "<h1>web</h1>");
+    writeFileSync(join(wpub, "about.html"), "<h1>web about</h1>");
+    writeFileSync(join(wpub, "blog", "index.html"), "<h1>web post</h1>");
+    writeFileSync(join(wpub, "app.js"), "web js");
+    writeFileSync(join(wpub, "404.html"), "<h1>web missing</h1>");
+    app(droot, "drop", "drop v1", `{"name": "drop", "assets": {"directory": "dist", "html_handling": "drop-trailing-slash", "not_found_handling": "single-page-application"}}`);
+    const ddist = join(droot, "drop", "dist");
+    mkdirSync(ddist, { recursive: true });
+    writeFileSync(join(ddist, "index.html"), "<h1>drop home</h1>");
+    writeFileSync(join(ddist, "about.html"), "<h1>drop about</h1>");
+    const d = await serve(["--rescan-ms", "200", "--reap-ms", "1500"], droot);
+    try {
+      const p = d.port;
+      check("plain serve (no --experimental) serves assets.directory files, nested files, Worker + ASSETS binding and html/not-found/run_worker_first",
+        await until("web", async () => text(await raw(p, "GET /", {}, "web.localhost")) === "<h1>web</h1>", 15000) &&
+          text(await raw(p, "GET /about", {}, "web.localhost")) === "<h1>web about</h1>" &&
+          text(await raw(p, "GET /blog/", {}, "web.localhost")) === "<h1>web post</h1>" &&
+          text(await raw(p, "GET /app.js", {}, "web.localhost")) === "web js" &&
+          (await raw(p, "GET /nope", { "Sec-Fetch-Mode": "navigate" }, "web.localhost")).status === 404 &&
+          text(await raw(p, "GET /nope", { "Sec-Fetch-Mode": "navigate" }, "web.localhost")) === "<h1>web missing</h1>",
+        d.stderr().slice(-400));
+      check("plain serve: run_worker_first sends /api/* to the worker, and the worker answers other misses", text(await raw(p, "GET /api/hello", {}, "web.localhost")) === "web v1" && text(await raw(p, "GET /missing", {}, "web.localhost")) === "web v1");
+      check("plain serve: html_handling drop-trailing-slash and single-page-application without main",
+        await until("drop", async () => text(await raw(p, "GET /about", {}, "drop.localhost")) === "<h1>drop about</h1>", 15000) &&
+          (await raw(p, "GET /about/", {}, "drop.localhost")).status === 307 && (await raw(p, "GET /about/", {}, "drop.localhost")).headers["location"] === "/about" &&
+          text(await raw(p, "GET /deep/link", {}, "drop.localhost")) === "<h1>drop home</h1>",
+        d.stderr().slice(-400));
+    } finally { await d.stop(); }
+
+    // The half-working forms are refused without --experimental, naming the file or field and the flag; with the flag they are served and not applied, as before.
+    const groot = join(scratch, "apps-assets-gate");
+    app(groot, "ok", "ok v1", `{"name": "ok", "main": "x.js", "assets": {"directory": "public"}}`);
+    mkdirSync(join(groot, "ok", "public"), { recursive: true });
+    writeFileSync(join(groot, "ok", "public", "index.html"), "<h1>ok</h1>");
+    for (const [id, file] of [["hdrs", "_headers"], ["redirs", "_redirects"], ["ignores", ".assetsignore"]] as const) {
+      app(groot, id, id + " v1", `{"name": "${id}", "main": "x.js", "assets": {"directory": "public"}}`);
+      mkdirSync(join(groot, id, "public"), { recursive: true });
+      writeFileSync(join(groot, id, "public", "index.html"), `<h1>${id}</h1>`);
+      writeFileSync(join(groot, id, "public", file), "/*\n");
+    }
+    app(groot, "basepath", "basepath v1", `{"name": "basepath", "main": "x.js", "assets": {"directory": "public", "base_path": "/x"}}`);
+    mkdirSync(join(groot, "basepath", "public"), { recursive: true });
+    writeFileSync(join(groot, "basepath", "public", "index.html"), "<h1>basepath</h1>");
+    const g = await serve(["--rescan-ms", "200", "--reap-ms", "1500"], groot);
+    try {
+      const p = g.port;
+      check("plain serve: an app with assets and no experimental fields is served", await until("ok", async () => text(await raw(p, "GET /", {}, "ok.localhost")) === "<h1>ok</h1>", 15000));
+      check("without --experimental, _headers in assets.directory is refused naming _headers and the flag", await until("hdrs", () => g.stderr().includes("_headers is not applied yet") && g.stderr().includes("--experimental"), 15000) && (await raw(p, "GET /", {}, "hdrs.localhost")).status === 404, g.stderr().slice(0, 600));
+      check("without --experimental, _redirects in assets.directory is refused naming _redirects and the flag", await until("redirs", () => g.stderr().includes("_redirects is not applied yet") && g.stderr().includes("--experimental"), 15000) && (await raw(p, "GET /", {}, "redirs.localhost")).status === 404, g.stderr().slice(0, 600));
+      check("without --experimental, .assetsignore in assets.directory is refused naming .assetsignore and the flag", await until("ignores", () => g.stderr().includes(".assetsignore is not applied yet") && g.stderr().includes("--experimental"), 15000) && (await raw(p, "GET /", {}, "ignores.localhost")).status === 404, g.stderr().slice(0, 600));
+      check("without --experimental, assets.base_path is refused naming the field and the flag", await until("basepath", () => g.stderr().includes("assets.base_path") && g.stderr().includes("not applied yet") && g.stderr().includes("--experimental"), 15000) && (await raw(p, "GET /", {}, "basepath.localhost")).status === 404, g.stderr().slice(0, 600));
+    } finally { await g.stop(); }
+    const gx = await serve(["--rescan-ms", "200", "--reap-ms", "1500", "--experimental"], groot);
+    try {
+      const p = gx.port;
+      check("--experimental still serves the apps with _headers, _redirects, .assetsignore and base_path (those files and base_path are not applied)",
+        await until("experimental", async () => text(await raw(p, "GET /", {}, "basepath.localhost")) === "<h1>basepath</h1>" && text(await raw(p, "GET /_headers", {}, "hdrs.localhost")) === "hdrs v1" && text(await raw(p, "GET /_redirects", {}, "redirs.localhost")) === "redirs v1" && text(await raw(p, "GET /.assetsignore", {}, "ignores.localhost")) === "ignores v1", 15000),
+        gx.stderr().slice(0, 500));
+    } finally { await gx.stop(); }
+  }
   // The daemon refuses an assets line without the open provider (the hardened provider's assets are the Cloud's).
   if (closedProvider) {
     const cfg = join(scratch, "assets-hardened.conf");

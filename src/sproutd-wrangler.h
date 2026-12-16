@@ -234,7 +234,7 @@ inline const std::vector<FieldRow>& field_table() {
     {"kv_namespaces", 'S', ""}, {"d1_databases", 'S', ""}, {"r2_buckets", 'S', ""}, {"queues", 'S', ""}, {"durable_objects", 'S', ""}, {"triggers", 'S', ""},
     {"env", 'S', "named environments are not read: the top level is what is served"},
     {"services", 'P', "between apps of one serve only, default export only (no named entrypoints); RPC arguments cannot be functions or stubs"},
-    {"assets", 'P', "sproutd serves the files itself (directory, html_handling, not_found_handling, run_worker_first); _headers, _redirects, .assetsignore and base_path are not applied, and env.ASSETS reads the copy the build baked into the module"},
+    {"assets", 'S', "served by sproutd from assets.directory (directory, binding, html_handling, not_found_handling, run_worker_first); _headers, _redirects, .assetsignore, base_path and other assets.* fields need --experimental and are not applied"},
     {"analytics_engine_datasets", 'P', "writeDataPoint() is stored in the app's own state; there is no SQL API to query it"},
     {"$schema", 'B', ""}, {"compatibility_date", 'B', ""}, {"compatibility_flags", 'B', ""}, {"main", 'B', ""}, {"migrations", 'B', ""}, {"exports", 'B', ""},
     {"no_bundle", 'B', ""}, {"find_additional_modules", 'B', ""}, {"preserve_file_names", 'B', ""}, {"base_dir", 'B', ""}, {"tsconfig", 'B', ""},
@@ -286,7 +286,7 @@ inline std::string nearest_field(const std::string& name) {
 
 // What read_wrangler may be told.
 struct ReadOptions {
-  bool experimental = false;  // `sproutd serve --experimental`: accept the partly served fields (kind P)
+  bool experimental = false;  // `sproutd serve --experimental`: accept the partly served fields (kind P) and the experimental assets forms
 };
 
 // The names of the bindings a file declares, by kind. The module has them compiled in (the prelude builds `env` from a list the build baked into it), so
@@ -470,6 +470,16 @@ inline bool read_wrangler(const std::string& text, const std::string& fallback_n
     if (a->type != Json::Obj) { error = "`assets` is not an object"; return false; }
     AssetsConfig& as = out.assets;
     as.present = true;
+    // The working parts are on by default. A subfield this daemon does not apply yet (`base_path`, anything unknown) is an error without
+    // --experimental that names it, and with the flag a note (as before). `_headers`, `_redirects` and `.assetsignore` files are read_app's.
+    for (const auto& kv : a->o) {
+      if (kv.first == "directory" || kv.first == "binding" || kv.first == "html_handling" || kv.first == "not_found_handling" || kv.first == "run_worker_first") continue;
+      if (!options.experimental) {
+        error = "`assets." + kv.first + "` is not applied yet: remove it, or start `sproutd serve --experimental` to serve the assets without it";
+        return false;
+      }
+      out.notes.push_back("`assets." + kv.first + "` is not served" + (kv.first == "base_path" ? " (the files are served at the root of the app's routes)" : ""));
+    }
     const Json* main_field = root.get("main");
     as.worker = main_field && main_field->type == Json::Str && !main_field->s.empty();
     const Json* dir = a->get("directory");
@@ -500,9 +510,6 @@ inline bool read_wrangler(const std::string& text, const std::string& fallback_n
       } else { error = "`assets.run_worker_first` is a boolean or an array of path rules"; return false; }
       if ((as.first_all || !as.first.empty()) && !as.worker) { error = "`assets.run_worker_first` needs a Worker (`main`): there is none to run first"; return false; }
     }
-    for (const auto& kv : a->o)
-      if (kv.first != "directory" && kv.first != "binding" && kv.first != "html_handling" && kv.first != "not_found_handling" && kv.first != "run_worker_first")
-        out.notes.push_back("`assets." + kv.first + "` is not served" + (kv.first == "base_path" ? " (the files are served at the root of the app's routes)" : ""));
   }
   // vars: a string is the app's environment (it reaches `env.NAME` when the build declared the name; BuildInfo says which); anything else is JSON a build compiles in.
   if (const Json* v = root.get("vars")) {

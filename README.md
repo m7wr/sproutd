@@ -3,7 +3,7 @@
 > [!WARNING]
 > **sproutd is alpha.** Use it for small apps you trust on one Linux x86-64 server with glibc, and on Linux arm64 from the next release. Do not use it yet for untrusted code, large server-rendered frameworks, CPU-heavy workloads (about 2.7 times workerd's time), or apps that need the unsupported features below.
 >
-> Partial or limited (full table: [COMPATIBILITY.md](COMPATIBILITY.md)): compatibility breadth (34 of 41 Cloudflare Workers examples and 8 of 26 real templates and Hono apps match workerd), `nodejs_compat` (a subset of Node modules), static assets (experimental), the Cache API, `HTMLRewriter`, Analytics Engine, streams, and computed `import()`/`require()`. Not supported: WebAssembly, `eval`/`new Function`, CommonJS entries, `XMLHttpRequest`, image resizing, Workflows, Tail Workers, Secrets Store, Containers, Browser Rendering, Hyperdrive, Vectorize, Workers AI and Email. Static data is limited to 526,128 bytes per app.
+> Partial or limited (full table: [COMPATIBILITY.md](COMPATIBILITY.md)): compatibility breadth (34 of 41 Cloudflare Workers examples and 8 of 26 real templates and Hono apps match workerd), `nodejs_compat` (a subset of Node modules), static assets (by default; `_headers`, `_redirects`, `.assetsignore` and `base_path` still need `--experimental`), the Cache API, `HTMLRewriter`, Analytics Engine, streams, and computed `import()`/`require()`. Not supported: WebAssembly, `eval`/`new Function`, CommonJS entries, `XMLHttpRequest`, image resizing, Workflows, Tail Workers, Secrets Store, Containers, Browser Rendering, Hyperdrive, Vectorize, Workers AI and Email. Static data is limited to 526,128 bytes per app.
 >
 > Report bugs at [Issues](https://github.com/sproutboat/sproutd/issues). Report security problems privately as [SECURITY.md](SECURITY.md) describes (`security@sproutboat.com`).
 
@@ -228,7 +228,7 @@ to 8 requests at once. While one waits on `fetch()` or a timer, the others keep 
 ## Supported features and gaps
 
 sproutd runs Workers-style apps: `fetch`, `Request` and `Response`, `Headers`, streams,
-WebSockets, KV, D1, R2, Durable Objects, queues, cron, `waitUntil`, static assets (partly, with `--experimental`) and a
+WebSockets, KV, D1, R2, Durable Objects, queues, cron, `waitUntil`, static assets (by default; `_headers`, `_redirects` and `.assetsignore` need `--experimental`) and a
 working `crypto.subtle`. It passes 34 of 41 Cloudflare examples (33 with strict rules).
 
 Gaps today:
