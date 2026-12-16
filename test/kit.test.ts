@@ -766,6 +766,32 @@ describe("the files a build read from outside the project", () => {
     }
   });
 
+  test("project files the hash skips by name (.dev.vars, .dev.vars.*, secrets.env) are listed when the bundle read them", () => {
+    const { root, app } = monorepo();
+    try {
+      const files = [join(app, ".dev.vars"), join(app, ".dev.vars.prod"), join(app, "secrets.env"), join(app, "src/secrets.env")];
+      for (const file of files) write(file, "A=1");
+      expect(outsideInputs([...files, join(app, "src/local.js")], app)).toEqual([...files].sort());
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("a package under node_modules with no lockfile above it is represented by the file itself", () => {
+    const root = realpathSync(scratch());
+    try {
+      const app = join(root, "app");
+      write(join(app, "src/index.js"), "import x");
+      const own = join(app, "node_modules/dep/index.js");
+      const shared = join(root, "shared/node_modules/pkg/index.js");
+      write(own, "export const d = 1;");
+      write(shared, "export const p = 1;");
+      expect(outsideInputs([own, shared], app)).toEqual([own, shared].sort());
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   test("a symlink to the project's folder and a project reached through a link give the same list", () => {
     const { root, app } = monorepo();
     try {

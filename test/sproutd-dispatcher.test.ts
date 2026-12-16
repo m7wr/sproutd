@@ -628,8 +628,24 @@ test("sproutd build --out inside the project: the second build is up to date, th
   expect(again.code).toBe(0);
   expect(compiles(l)).toBe(1);
   // A project served from its own sources afterwards finds the same build: dist is not part of the hash either way.
-  expect(run(l, ["serve", "./visits"]).err).toMatch(COMPILED("visits"));
-  expect(compiles(l)).toBe(2); // serve hashes without the exclusion: it sees dist as source (documented below)
+  // A project served from its own sources afterwards finds the same build: dist is output, not source.
+  expect(run(l, ["serve", "./visits"]).err).toBe("");
+  expect(compiles(l)).toBe(1);
+  expect(run(l, ["build", "./visits"]).err).toContain("sproutd: visits is up to date");
+  expect(compiles(l)).toBe(1);
+});
+
+test("a build output reached through a symlink inside the project is output too", () => {
+  const l = layout();
+  const p = project(l.dir, "linked");
+  const out = join(l.dir, "release-output");
+  mkdirSync(out);
+  symlinkSync(out, join(p, "dist"));
+  expect(run(l, ["build", "./linked", "--out", "./linked/dist"]).code).toBe(0);
+  expect(existsSync(join(out, "module.so"))).toBe(true);
+  expect(compiles(l)).toBe(1);
+  expect(run(l, ["serve", "./linked"]).err).toBe("");
+  expect(compiles(l)).toBe(1);
 });
 
 test("the wrangler file the build is for is part of the hash: a second config in the same folder is its own build", () => {
@@ -643,7 +659,7 @@ test("the wrangler file the build is for is part of the hash: a second config in
   expect(compiles(l)).toBe(2);
 });
 
-test("SPROUTD_TARGET and SPROUTD_LINK_SPLIT_KB change the module, so they are in the hash", () => {
+test("SPROUTD_TARGET, SPROUTD_LINK_SPLIT_KB and SPROUTD_ZIG change the module, so they are in the hash", () => {
   const l = layout();
   project(l.dir, "visits");
   run(l, ["serve", "./visits"]);
@@ -651,6 +667,18 @@ test("SPROUTD_TARGET and SPROUTD_LINK_SPLIT_KB change the module, so they are in
   expect(run(l, ["serve", "./visits"], { SPROUTD_TARGET: "aarch64-linux-gnu.2.31" }).err).toMatch(COMPILED("visits"));
   expect(run(l, ["serve", "./visits"], { SPROUTD_LINK_SPLIT_KB: "0" }).err).toMatch(COMPILED("visits"));
   expect(compiles(l)).toBe(3);
+  // A Zig other than the kit's pinned one (SPROUTD_ZIG) is named by its path and version.
+  const z = join(l.dir, "tools/zig");
+  const mkzig = (version: string) => {
+    writeFileSync(z, `#!/bin/sh\n[ "$1" = version ] && { echo ${version}; exit 0; }\nexit 1\n`);
+    chmodSync(z, 0o755);
+  };
+  mkzig("0.16.0");
+  expect(run(l, ["serve", "./visits"], { SPROUTD_ZIG: z }).err).toMatch(COMPILED("visits"));
+  expect(run(l, ["serve", "./visits"], { SPROUTD_ZIG: z }).err).toBe("");
+  mkzig("0.16.1");
+  expect(run(l, ["serve", "./visits"], { SPROUTD_ZIG: z }).err).toMatch(COMPILED("visits"));
+  expect(compiles(l)).toBe(5);
 });
 
 test("a Bun that is not sproutd's own is part of the hash by its version", () => {
@@ -1398,6 +1426,20 @@ test("with inotifywait the whole outside assets directory is watched (-r), and a
   expect(alive(Number(pid))).toBe(false);
   expect(lingering(l)).toEqual([]);
 }, 60_000);
+
+test("root _headers and _redirects directories in an outside assets directory are config in the shell digest too", () => {
+  const l = layout();
+  const a = sharedAssets(l);
+  rmSync(join(a.dir, "_headers"));
+  mkdirSync(join(a.dir, "_headers"));
+  writeFileSync(join(a.dir, "_headers/x.txt"), "not served");
+  mkdirSync(join(a.dir, "_redirects/deep"), { recursive: true });
+  writeFileSync(join(a.dir, "_redirects/deep/y.txt"), "not served");
+  expect(run(l, ["serve", "./mono/app"]).err).toMatch(COMPILED("app"));
+  expect(run(l, ["serve", "./mono/app"]).err).toBe("");
+  expect(run(l, ["build", "./mono/app"]).err).toContain("sproutd: app is up to date");
+  expect(compiles(l)).toBe(1);
+});
 
 test("build --out copies an assets.directory outside the project and rewrites the output wrangler file to name the copy", () => {
   const l = layout();

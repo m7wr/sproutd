@@ -102,10 +102,11 @@ wrangler_of() {
 }
 
 # The hash a build is kept under: the kit (its manifest names every kit file by SHA-256), which wrangler file the build is
-# for, what else shapes the module (the link level, SPROUTD_TARGET, SPROUTD_LINK_SPLIT_KB, and the Bun when it is not
-# sproutd's own), and every file of the project by path and content (symlinks followed: a linked-in source is source),
-# except what the daemon reads at serve time or writes itself (.dev.vars, secrets.env, .wrangler/, .sproutboat/, and
-# .sproutd/, the state directory of an earlier sproutd), a build kept inside the project (sproutd build --out DIR/dist),
+# for, what else shapes the module (the link level, SPROUTD_TARGET, SPROUTD_LINK_SPLIT_KB, SPROUTD_ZIG when set, and the
+# Bun when it is not sproutd's own), and every file of the project by path and content (symlinks followed: a linked-in
+# source is source), except what the daemon reads at serve time or writes itself (.dev.vars, secrets.env, .wrangler/,
+# .sproutboat/, and .sproutd/, the state directory of an earlier sproutd), a build kept inside the project (a folder
+# holding a compiled app: module.so, build.json and wrangler.jsonc, as sproutd build --out DIR/dist or the kit writes it),
 # .git and node_modules (the lockfile stands for them).
 # Files an app imports from outside its folder (a monorepo's ../shared/util.js) are not in that walk: the compile lists
 # them in an `inputs` file kept beside the build (inputs_lines), and source_hash adds their current contents.
@@ -121,6 +122,26 @@ project_hash() {
     root=$(CDPATH='' cd -P "$dir" 2>/dev/null && pwd) || root=
     case $EXCLUDE in "$root"/*) skip=./${EXCLUDE#"$root"/} ;; esac
   fi
+  # A folder holding a compiled app (module.so, build.json and wrangler.jsonc) is output, not source, also when a later
+  # serve or build walks the project without --out. The project folder itself is never skipped.
+  set -- -name .git -o -name .wrangler -o -name .sproutboat -o -name .sproutd -o -name node_modules -o -path "$skip"
+  outs=$(
+    cd "$dir" || exit 1
+    find -L . \( "$@" \) -prune -o -type f -name module.so -print 2>/dev/null
+  )
+  if [ -n "$outs" ]; then
+    while IFS= read -r f; do
+      [ -n "$f" ] || continue
+      od=${f%/*}
+      [ "$od" = "." ] && continue
+      sub=${od#./}
+      if [ -f "$dir/$sub/build.json" ] && [ -f "$dir/$sub/wrangler.jsonc" ]; then
+        set -- "$@" -o -path "$od"
+      fi
+    done <<EOF
+$outs
+EOF
+  fi
   {
     printf 'sproutd-build %s\n' "$HASH_FORMAT"
     printf 'kit %s\n' "$(sha_in < "$kit/manifest.json")"
@@ -128,10 +149,14 @@ project_hash() {
     printf 'link %s\n' "${SPROUTD_LINK_OPT:-release}"
     printf 'target %s\n' "${SPROUTD_TARGET:-}"
     printf 'split %s\n' "${SPROUTD_LINK_SPLIT_KB:-}"
+    if [ -n "${SPROUTD_ZIG:-}" ]; then
+      zig_version=$("$SPROUTD_ZIG" version 2>/dev/null) || zig_version=unknown
+      printf 'zig %s %s\n' "$SPROUTD_ZIG" "$zig_version"
+    fi
     printf 'bun %s\n' "$BUN_ID"
     (
       cd "$dir" &&
-        find -L . \( -name .git -o -name .wrangler -o -name .sproutboat -o -name .sproutd -o -name node_modules -o -path "$skip" \) -prune -o \
+        find -L . \( "$@" \) -prune -o \
           -type f ! -name .dev.vars ! -name '.dev.vars.*' ! -name secrets.env -print 2>/dev/null |
         LC_ALL=C sort | tr '\n' '\0' | xargs -0 $sha_files_cmd
     )
@@ -148,7 +173,7 @@ dir_digest() {
 '
   (
     cd "$1" 2>/dev/null || exit 1
-    dd_files=$(find . -name '.?*' -prune -o -type f ! -path ./_headers ! -path ./_redirects ! -path '*\\*' ! -path "*$dd_nl*" -print 2>/dev/null | LC_ALL=C sort)
+    dd_files=$(find . -name '.?*' -prune -o -path ./_headers -prune -o -path ./_redirects -prune -o -type f ! -path '*\\*' ! -path "*$dd_nl*" -print 2>/dev/null | LC_ALL=C sort)
     if [ -z "$dd_files" ]; then : | sha_in; else printf '%s\n' "$dd_files" | tr '\n' '\0' | xargs -0 $sha_files_cmd 2>/dev/null | sha_in; fi
   )
 }

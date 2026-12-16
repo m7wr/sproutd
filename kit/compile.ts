@@ -770,6 +770,9 @@ const UNWALKED = new Set([".git", ".wrangler", ".sproutboat", ".sproutd"]);
 /** A package manager's lockfile: what stands for `node_modules` in the source hash. */
 const LOCKFILES = ["bun.lock", "bun.lockb", "package-lock.json", "npm-shrinkwrap.json", "pnpm-lock.yaml", "yarn.lock"];
 
+/** The files inside a project the source hash walks past, by the name of the file (`find ... ! -name`), not of a folder. */
+const walkSkippedFile = (name: string): boolean => name === ".dev.vars" || name.startsWith(".dev.vars.") || name === "secrets.env";
+
 const realOr = (path: string): string => {
   try {
     return realpathSync(path);
@@ -778,11 +781,21 @@ const realOr = (path: string): string => {
   }
 };
 
+/** Whether the front command's project walk hashes `path` (inside `root`). */
+const walkedByProjectHash = (root: string, path: string): boolean => {
+  const rel = relative(root, path);
+  if (rel === "") return true;
+  const parts = rel.split(sep);
+  if (UNWALKED.has(parts[0]!)) return false;
+  return !walkSkippedFile(parts[parts.length - 1]!);
+};
+
 /**
  * The files outside the project's own walk that a build depends on, from what the bundler read: files the app imports
- * from outside the project folder (a monorepo's `../shared/util.js`), sorted. The source hash walks the project itself,
- * and a lockfile stands for `node_modules`: a file under `node_modules` is not listed, the nearest lockfile above it is
- * when that is outside the project (a workspace root's hoisted install).
+ * from outside the project folder (a monorepo's `../shared/util.js`), sorted. The source hash walks the project itself
+ * (but not .git, .wrangler, .sproutboat, .sproutd, .dev.vars*, secrets.env, or node_modules), and a lockfile stands for
+ * `node_modules`: a file under `node_modules` is not listed, the nearest lockfile above it is when that is outside the
+ * project (a workspace root's hoisted install); with no lockfile above it, the file itself is listed.
  */
 export function outsideInputs(inputs: string[], projectDir: string): string[] {
   const root = realOr(projectDir);
@@ -793,17 +806,21 @@ export function outsideInputs(inputs: string[], projectDir: string): string[] {
     const parts = path.split(sep);
     const modules = parts.indexOf("node_modules");
     if (modules >= 0) {
+      let lock: string | undefined;
       for (let dir = parts.slice(0, modules).join(sep) || sep; ; dir = dirname(dir)) {
-        const lock = LOCKFILES.map((name) => join(dir, name)).find((candidate) => existsSync(candidate));
-        if (lock !== undefined) {
-          if (!inside(lock)) out.add(realOr(lock));
+        const found = LOCKFILES.map((name) => join(dir, name)).find((candidate) => existsSync(candidate));
+        if (found !== undefined) {
+          lock = realOr(found);
           break;
         }
         if (dir === dirname(dir)) break;
       }
+      if (lock !== undefined) {
+        if (!inside(lock)) out.add(lock);
+      } else out.add(path);
       continue;
     }
-    if (inside(path) && !UNWALKED.has(relative(root, path).split(sep)[0]!)) continue;
+    if (inside(path) && walkedByProjectHash(root, path)) continue;
     out.add(path);
   }
   return [...out].sort();

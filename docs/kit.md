@@ -48,12 +48,13 @@ compile --wrangler <file> --out <dir> [--cache <dir>]
 | 2 | **Refused**, nothing written. One JSON object per line on stderr: `{"reason": "...", "field": "..."}`. `field` is the wrangler field (`hyperdrive`, `durable_objects`, `assets.directory`, `main` …), `kit` for a tampered kit, or `arguments` |
 | other | A crash, or a compile that hit its time limit (it says so and is worth one retry) |
 
-`inputs` lists the files the app's bundle read from outside the project folder (a monorepo's
-`../shared/util.js`), one per line: the file's SHA-256, two spaces, its real absolute path (`missing`
-instead of the SHA-256 for a file that is gone). The bundler is the CLI's `bundleHandler`, which reports every
-file it read; the kit leaves out the project's own files (the front command's source hash walks them) and
-what is under `node_modules` (a lockfile stands for it; for packages outside the project, the nearest
-lockfile above them is listed instead). When the app binds its `assets.directory` and that directory is outside
+`inputs` lists the files the app's bundle read that the front command's source hash does not walk from the
+project folder: files imported from outside the project (a monorepo's `../shared/util.js`) and project
+files the walk skips (`.dev.vars`, `.dev.vars.*`, `secrets.env`), one per line: the file's SHA-256, two
+spaces, its real absolute path (`missing` instead of the SHA-256 for a file that is gone). The bundler is
+the CLI's `bundleHandler`, which reports every file it read; the kit leaves out the project's own walked
+files and what is under `node_modules` (a lockfile stands for it; for packages outside the project, the
+nearest lockfile above them is listed instead, or the file itself when there is no lockfile). When the app binds its `assets.directory` and that directory is outside
 the project (`"directory": "../shared-assets"`), one more line stands for it: `dir:`, the digest, two spaces, the
 directory's real absolute path (`dir:missing` for one that is gone). The digest is the SHA-256 of the lines
 `<sha256>  ./<path>` of the files the kit bakes (every file but dot-names, the root `_headers` and `_redirects`, and
