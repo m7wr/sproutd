@@ -412,7 +412,7 @@ jobs:
       - name: Install Rust toolchain (rustfmt, clippy)
         run: rustup toolchain install stable --profile minimal --component rustfmt,clippy && rustup default stable
       - name: Check formatting (cargo fmt)
-        run: cargo fmt --check
+        run: cargo fmt --check || { echo "::error::Rust formatting check failed. Run 'cargo fmt' in deploy/api-rs and push."; exit 1; }
       - name: Lint (cargo clippy)
         run: cargo clippy --locked --all-targets -- -D warnings
       - name: Run tests (cargo test)

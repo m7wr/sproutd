@@ -101,7 +101,21 @@ function verify(): never {
     }
   }
   if (same !== true && !allowNew) {
-    console.error(file ? `the generation differs from ${file}: rebuild with --allow-new to accept a new one${openBuild ? ` (the open build's native-host is pinned as "native-host-open")` : ""}` : `${channel} has no expected file: build it with --allow-new`);
+    const onlyOpenHostMoved =
+      openBuild &&
+      file &&
+      expected &&
+      got.abi === expected.abi &&
+      got["module-a.so"] === expected["module-a.so"] &&
+      got["libsprout-native.so"] === expected["libsprout-native.so"] &&
+      got["native-host"] !== pins?.["native-host-open"];
+    if (onlyOpenHostMoved) {
+      console.error(
+        `the generation differs from ${file}: only native-host-open moved (${pins?.["native-host-open"] ?? "unset"} -> ${got["native-host"]}). Do not edit expected files by hand; a maintainer updates this pin with the repin-native-host workflow.`,
+      );
+    } else {
+      console.error(file ? `the generation differs from ${file}: rebuild with --allow-new to accept a new one${openBuild ? ` (the open build's native-host is pinned as "native-host-open")` : ""}` : `${channel} has no expected file: build it with --allow-new`);
+    }
     process.exit(1);
   }
   process.exit(0);
