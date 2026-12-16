@@ -53,13 +53,13 @@ The smoke tests that run the built daemon need Linux and the built generation; s
 - Open a **draft** pull request and mark it ready for review when it is done.
 - One logical change per PR. Link the issue it fixes, if there is one.
 - Run the checks above locally before you push, and say in the description what you changed and what you verified. Do not claim tests pass unless you ran them.
-- Do not edit generated files by hand (`inputs/shared-prelude.js`, `inputs/expected*.json`, `test/corpus/**/*.generated.js`); their origin is in `inputs/PROVENANCE.md`. If your change moves the native-host digest, you do not need to update `inputs/expected.json` or `inputs/expected-aarch64.json`: a maintainer repins them with the `repin-native-host` workflow.
+- Do not edit generated files by hand (`inputs/shared-prelude.js`, `inputs/expected*.json`, `test/corpus/**/*.generated.js`); their origin is in `inputs/PROVENANCE.md`. If your change moves the native-host digest, you do not need to update `inputs/expected.json` or `inputs/expected-aarch64.json`: a maintainer repins them with the `.github/workflows/repin-native-host.yml` workflow.
 - Do not include secrets or other people's data in code, tests, logs or issue reports.
 - This is a small project, and review can take a few days.
 
 ### Maintainers: repinning the native-host digests
 
-When `check` or `check-arm64` fails because `native-host-open` differs, run the `repin-native-host` workflow for the PR:
+When `Build + smoke x86-64` or `Build + smoke arm64` fails because `native-host-open` differs, run the `.github/workflows/repin-native-host.yml` workflow for the PR:
 
 ```sh
 gh workflow run repin-native-host.yml -f pr=<number>

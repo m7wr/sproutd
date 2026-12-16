@@ -72,7 +72,10 @@ x86-64 ELF, so it cannot run on a Mac).
 CI then runs, from the repo root, on Linux. On macOS the C++ unit tests work, but the tests
 that run the built daemon stop with a message saying to run them on Linux. Each C++ test is
 a single file compiled with `c++ -std=c++17 -Wall -Wextra -Werror`; see
-`.github/workflows/ci.yml` for the exact lines and the full list. The main ones:
+`.github/workflows/ci.yml` for the exact lines and the full list: `Build + smoke x86-64` and
+`Build + smoke arm64` run the build and smokes, `ASan C++ tests` recompiles the header tests with
+sanitizers, `Rust API (fmt, clippy, test)` checks `deploy/api-rs`, `Pre-publish gate` runs the
+release checks, and `.github/workflows/release.yml` builds tagged releases. The main tests:
 
 - C++ unit tests in `test/`: `host-routes-test.cpp`, `fork-guard-test.cpp`,
   `config-dropin-test.cpp`, `gate-client-test.cpp`, `not-owner-test.cpp`, `shard-test.cpp`,
@@ -120,4 +123,4 @@ loopback, a fake admin socket and local listeners.
   `test/corpus/**/*.generated.js`). Their origin is in `inputs/PROVENANCE.md`.
 - A change to native-host source/headers moves the open host digest. Maintainers repair
   `inputs/expected.json` and `inputs/expected-aarch64.json` with `bun run build out/ci --write-pins`
-  on both targets or the `repin-native-host` workflow; see CONTRIBUTING.md.
+  on both targets or the `.github/workflows/repin-native-host.yml` workflow; see CONTRIBUTING.md.

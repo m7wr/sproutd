@@ -52,7 +52,7 @@ jobs:
   # One build per architecture, each on a runner of its own architecture (no cross-compiling, no emulation): x86-64 and aarch64 have
   # their own expected digests (inputs/expected.json, inputs/expected-aarch64.json).
   build:
-    name: build (${{ matrix.arch }})
+    name: "Build release (${{ matrix.arch }})"
     strategy:
       fail-fast: false
       matrix:
@@ -78,29 +78,29 @@ jobs:
         with:
           bun-version: 1.4.5
 
-      - name: Install
+      - name: Install dependencies
         run: bun install --frozen-lockfile
 
       # Pinned Porffor, BearSSL, SQLite and Zig archives. build/deps.ts fetches each one
       # (the patched Porffor tarball from the public sproutboat/packages repo at the commit
       # it pins) and the cache only survives what its SHA-256 check accepts.
-      - name: Cache the pinned archives
+      - name: Cache pinned archives
         uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
           path: .sproutd-cache/archives
           key: sproutd-archives-${{ runner.arch }}-${{ hashFiles('build/deps.ts', 'vendor/toolchain/vendor/porffor-patched.json') }}
 
-      - name: Template base inputs (web classes, worker prelude, vendored uWebSockets patches, Porffor pin)
+      - name: Test template base inputs
         run: bun test test/a21-base-inputs.test.ts
 
       # Build the generation and the native host from a clean checkout; the four digests
       # must equal the target's expected file (the build exits 1 on a difference).
-      - name: Build the open-mode sproutd binary
+      - name: Build open-mode sproutd binary
         run: bun run build out/ci
 
       # The open front door: `sproutd serve` a wrangler.jsonc app and curl it. The same
       # smoke ci.yml runs against the built daemon (test/sproutd-serve-smoke.ts).
-      - name: "Smoke: sproutd serve a wrangler.jsonc app and curl it"
+      - name: "Smoke: serve a wrangler.jsonc app"
         run: bun test/sproutd-serve-smoke.ts out/ci/generation/native-host
 
       # `sproutd` is `native-host` run under that name (src/sproutd-serve.h: main()
@@ -111,17 +111,17 @@ jobs:
       # project with the kit when its source changed, then runs ../sproutd. The
       # installer links ~/.local/bin/sproutd to it. scripts/stage-release.sh packs it
       # (ci.yml packs with the same script).
-      - name: Stage the tarball and its checksum
+      - name: Stage runtime tarball and checksum
         run: scripts/stage-release.sh out/ci "${GITHUB_REF_NAME#v}" .
 
       # The compile kit: one tarball per target, holding what a deploy machine
       # needs to turn a Worker into module.so with no checkout and no Zig installed
       # (docs/kit.md). With the binary, so both come from the same generation. The x86-64 kit keeps the name every release has had
       # (sproutd-kit-VERSION.tar.gz); the aarch64 one is sproutd-kit-VERSION-linux-arm64.tar.gz.
-      - name: Pack the compile kit
+      - name: Pack compile kit
         run: bun build/kit.ts out/ci "${GITHUB_REF_NAME#v}"
 
-      - name: Upload the release artifacts
+      - name: Upload release artifacts
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: sproutd-linux-${{ matrix.arch }}
@@ -134,13 +134,14 @@ jobs:
   # Everything that can be checked about the files before a release is made, in a job that cannot write anything: the tag, each
   # tarball and kit (scripts/check-release.sh), the names a public kit must not carry, and the release's checksums file.
   verify:
+    name: "Verify release files"
     needs: build
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
       TAG: ${{ github.ref_name }}
     steps:
-      - name: The tag must be a date version
+      - name: Check tag is a date version
         run: |
           printf '%s' "$TAG" | grep -Eq '^v[0-9]{4}\.[0-9]{2}\.[0-9]{2}(\.[1-9][0-9]*)?(-rc\.[1-9][0-9]*)?$' || { echo "::error::tag '$TAG' is not vYYYY.MM.DD[.N][-rc.K]"; exit 1; }
 
@@ -153,7 +154,7 @@ jobs:
           sparse-checkout-cone-mode: false
           persist-credentials: false
 
-      - name: Download the release artifacts
+      - name: Download release artifacts
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           pattern: sproutd-linux-*
@@ -162,7 +163,7 @@ jobs:
 
       # Each architecture's runtime tarball (checksum, layout, the daemon's ELF machine, --version, licence files) and compile kit
       # (checksum, every file named by its manifest, its target, no daemon).
-      - name: Check the shipped tarballs and kits
+      - name: Check release tarballs and kits
         run: |
           set -eu
           VERSION="${TAG#v}"
@@ -171,7 +172,7 @@ jobs:
           done
 
       # What a public kit must not carry: an internal name. Only file:line is printed, never the matched text.
-      - name: Check the compile kits for internal names
+      - name: Check kits for internal names
         env:
           # A regular expression of names that must not appear in a public kit, kept in the repository's Actions secrets
           # (not in this file, and not a variable: a variable is printed in the public step log, a secret is masked) so the
@@ -203,7 +204,7 @@ jobs:
           cat "dist/sproutd-${VERSION}-checksums.json"
           test "$(jq '.assets | length' "dist/sproutd-${VERSION}-checksums.json")" = 4
 
-      - name: Upload the checked release files
+      - name: Upload checked release files
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: release-files
@@ -215,6 +216,7 @@ jobs:
           retention-days: 7
 
   release:
+    name: "Publish GitHub release"
     needs: verify
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -224,17 +226,17 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       TAG: ${{ github.ref_name }}
     steps:
-      - name: The tag must be a date version
+      - name: Check tag is a date version
         run: |
           printf '%s' "$TAG" | grep -Eq '^v[0-9]{4}\.[0-9]{2}\.[0-9]{2}(\.[1-9][0-9]*)?(-rc\.[1-9][0-9]*)?$' || { echo "::error::tag '$TAG' is not vYYYY.MM.DD[.N][-rc.K]"; exit 1; }
 
-      - name: Download the checked release files
+      - name: Download checked release files
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: release-files
           path: dist
 
-      - name: Publish the GitHub release (never over an existing one)
+      - name: Publish GitHub release (never over an existing one)
         shell: bash   # the flags below are a bash array
         run: |
           set -eu
@@ -277,6 +279,7 @@ jobs:
   # skipped (visibility is read at run time, so re-running this job after the repository turns public
   # attests the same artifacts; the release job is not re-run).
   attest:
+    name: "Attest release provenance"
     needs: release
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -285,7 +288,7 @@ jobs:
       id-token: write      # attest-build-provenance requests the OIDC token
       attestations: write  # record the provenance attestation
     steps:
-      - name: Is the repository public?
+      - name: Check repository visibility
         id: visibility
         env:
           GH_TOKEN: ${{ github.token }}
@@ -306,7 +309,7 @@ jobs:
           sparse-checkout-cone-mode: false
           persist-credentials: false
 
-      - name: Download the release artifacts
+      - name: Download release artifacts
         if: steps.visibility.outputs.private == 'false'
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
@@ -341,7 +344,7 @@ jobs:
   # the re-test RELEASING.md asks for before anything points at a version. It only reads: no token, no write permission. A failure fails
   # the run; it does not touch the release (a failed release is marked a do-not-use pre-release by hand, see RELEASING.md).
   gate:
-    name: gate (${{ matrix.arch }})
+    name: "Release install gate (${{ matrix.arch }})"
     needs: release
     strategy:
       fail-fast: false
@@ -363,12 +366,12 @@ jobs:
           sparse-checkout-cone-mode: false
           persist-credentials: false
 
-      - name: Set up Node (the examples build their UI with npm)
+      - name: Set up Node for example apps
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
 
-      - name: "Gate: install the published release, compile and serve real apps"
+      - name: "Gate: install published release and serve real apps"
         env:
           TAG: ${{ github.ref_name }}
           # The installer is fetched from the tagged commit, not from main or from the site.
@@ -379,7 +382,7 @@ jobs:
   # Each image is built and tested (test/container-smoke.sh: compile with the full image, serve with the slim one, a read-only root file system,
   # a clean stop) before it is pushed, and pushed by digest, with no tag: images-manifest joins the two architectures under the version tags.
   images:
-    name: images (${{ matrix.arch }})
+    name: "Push container images (${{ matrix.arch }})"
     needs: release
     strategy:
       fail-fast: false
@@ -415,7 +418,7 @@ jobs:
       - name: Set up the builder
         run: docker buildx create --name sproutd --driver docker-container --driver-opt image=moby/buildkit:v0.26.0@sha256:93da6a53287490dd3b35952f73a109654ed9f260f2e6434db925125fa3ac6b2a --use
 
-      - name: Build both images
+      - name: Build full and slim images
         run: |
           set -eu
           VERSION="${TAG#v}"
@@ -423,10 +426,10 @@ jobs:
           docker/build.sh full dist "$VERSION" "$ARCH" --tag sproutd-release:full --load
           docker image ls sproutd-release
 
-      - name: Smoke test the images
+      - name: Smoke test full and slim images
         run: bash test/container-smoke.sh sproutd-release:full sproutd-release:slim
 
-      - name: Push both images by digest
+      - name: Push full and slim images by digest
         run: |
           set -eu
           VERSION="${TAG#v}"
@@ -451,6 +454,7 @@ jobs:
 
   # The multi-arch tags. :VERSION is the full image, :VERSION-slim the serve-only one. Nothing here moves :latest or :slim.
   images-manifest:
+    name: "Tag multi-arch images"
     needs: images
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -462,7 +466,7 @@ jobs:
       REGISTRY_TOKEN: ${{ github.token }}
       REGISTRY_USER: ${{ github.actor }}
     steps:
-      - name: Download the digests
+      - name: Download image digests
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           pattern: image-digests-*
@@ -481,7 +485,7 @@ jobs:
 
   # The published images, tested the way users get them: pulled by tag on a runner of each architecture, then the same smoke test.
   image-gate:
-    name: image gate (${{ matrix.arch }})
+    name: "Published image gate (${{ matrix.arch }})"
     needs: images-manifest
     strategy:
       fail-fast: false
@@ -501,7 +505,7 @@ jobs:
       REGISTRY_TOKEN: ${{ github.token }}
       REGISTRY_USER: ${{ github.actor }}
     steps:
-      - name: Check out the smoke test
+      - name: Check out the container smoke test
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           sparse-checkout: test/container-smoke.sh
@@ -521,6 +525,7 @@ jobs:
   # A final release whose gates passed becomes GitHub's "latest", which is what `install.sh` installs when it is not told a version. It was
   # published with --latest=false, so users never get a final before its gates have passed. A candidate never reaches this job.
   mark-latest:
+    name: "Promote release to latest"
     needs: [gate, image-gate]
     if: ${{ needs.gate.result == 'success' && needs.image-gate.result == 'success' && !contains(github.ref_name, '-rc.') }}
     runs-on: ubuntu-latest
@@ -536,6 +541,7 @@ jobs:
 
   # The same for the images: :latest and :slim move to the new final release only after both gates passed.
   mark-latest-images:
+    name: "Promote images to :latest and :slim"
     needs: [gate, image-gate]
     if: ${{ needs.gate.result == 'success' && needs.image-gate.result == 'success' && !contains(github.ref_name, '-rc.') }}
     runs-on: ubuntu-latest
@@ -562,6 +568,7 @@ jobs:
   # is a pre-release already. This is the only job here with write access to the release, and it runs only after a failed gate or a failed
   # image step on a final tag. (:latest and :slim never moved, so the images need nothing.)
   mark-failed-final:
+    name: "Mark failed release do-not-use"
     needs: [gate, images, images-manifest, image-gate]
     if: ${{ always() && (needs.gate.result == 'failure' || needs.images.result == 'failure' || needs.images-manifest.result == 'failure' || needs.image-gate.result == 'failure') && !contains(github.ref_name, '-rc.') }}
     runs-on: ubuntu-latest

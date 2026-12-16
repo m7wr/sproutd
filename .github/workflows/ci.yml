@@ -9,20 +9,22 @@
 #     writes back to the repo.
 #   * Pinned action SHAs (no floating tags).
 #
-# Draft pull requests skip the builds (`check`, `check-arm64`, `asan`); mark a PR ready for review to run them.
-# `prepublish` runs on every pull request, drafts included. `api` runs when deploy/** (or root package files or a
-# workflow) changes. `asan` runs when native C++ sources/tests change. `release-files*` and `images*` run on every
-# push to main and workflow_dispatch, and on PRs that change release/docker/kit files (or a workflow).
+# Draft pull requests skip the builds (`Build + smoke x86-64`, `Build + smoke arm64`, `ASan C++ tests`); mark a PR ready to review to run them.
+# `Pre-publish gate` runs on every pull request, drafts included. `Rust API (fmt, clippy, test)` runs when deploy/**
+# (or root package files or a workflow) changes. `ASan C++ tests` runs when native C++ sources/tests change.
+# `Release install smoke *` and `Container images *` run on every push to main and workflow_dispatch, and on PRs that
+# change release/docker/kit files (or a workflow).
 #
-# Docs-only pull requests skip the heavy jobs (`check`, `check-arm64`, `asan`, `api`). The `changes` job below decides. A
-# job skipped by its own `if` counts as passing for the required checks, so a docs-only PR stays mergeable; a
-# workflow-level `paths-ignore` would leave them pending forever. That is also why `check` and `check-arm64` are written
-# as two plain jobs and not a matrix: a skipped matrix job is reported as "matrix.name", not under the name the ruleset requires.
-# `prepublish` is NOT skipped: it is the gate that reads docs (closed or archived note names, gitleaks).
+# Docs-only pull requests skip the heavy jobs (`Build + smoke x86-64`, `Build + smoke arm64`, `ASan C++ tests`,
+# `Rust API (fmt, clippy, test)`). The `Changed files` job below decides. A job skipped by its own `if` counts as passing
+# for the required checks, so a docs-only PR stays mergeable; a workflow-level `paths-ignore` would leave them pending
+# forever. That is also why the two `Build + smoke` jobs are written as plain jobs and not a matrix: a skipped matrix job
+# is reported as "matrix.name", not under the name the ruleset requires.
+# `Pre-publish gate` is NOT skipped: it is the gate that reads docs (closed or archived note names, gitleaks).
 #
-# The release files and the container images are proved here on both architectures, without a tag and without pushing anything: each `check` leg
-# packs the release files (the runtime tarball and the compile kit, as release.yml packs them), `release-files` installs them with the installer
-# from a local web server and compiles and serves an app, and `images` builds both container images from them and runs the container smoke test.
+# The release files and the container images are proved here on both architectures, without a tag and without pushing anything: each `Build + smoke` leg
+# packs the release files (the runtime tarball and the compile kit, as release.yml packs them), `Release install smoke *` installs them with the installer
+# from a local web server and compiles and serves an app, and `Container images *` builds both container images from them and runs the container smoke test.
 # Each of those has an x86-64 job and an arm64 job on the matching runner, written twice (not a matrix) for the reason given above. They are
 # not required checks; PRs run them only for release/docker/kit changes (or workflow changes), and every push to main runs them.
 name: ci
@@ -54,6 +56,7 @@ jobs:
   # (src/, C++ tests/fixtures or workflows) and `release` (docker/, scripts/, kit/release tests or workflows).
   # A workflow change forces all four true so a workflow edit is tested by the whole pipeline.
   changes:
+    name: "Changed files"
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
@@ -62,10 +65,12 @@ jobs:
       native: ${{ steps.filter.outputs.native }}
       release: ${{ steps.filter.outputs.release }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 2
-      - id: filter
+      - name: Classify changed files
+        id: filter
         run: |
           set -u
           code=true
@@ -113,10 +118,11 @@ jobs:
   # Typecheck, script lint, the C++ header unit tests, the build of the generation and its host, and the open-mode smokes.
   # Everything here runs without root, cgroups, Landlock, S3 or a store. The root and kernel-level smokes are run by hand.
   #
-  # Two legs, the same steps: `check` (Linux x86-64, inputs/expected.json) and `check-arm64` (Linux aarch64 on
-  # GitHub's arm64 runner, SPROUTD_TARGET=aarch64-linux-gnu.2.31, inputs/expected-aarch64.json). The arm64 leg reuses
-  # this leg's steps through a YAML alias (`*check-steps`).
+  # Two legs, the same steps: `Build + smoke x86-64` (`check`; Linux x86-64, inputs/expected.json) and `Build + smoke arm64`
+  # (`check-arm64`; Linux aarch64 on GitHub's arm64 runner, SPROUTD_TARGET=aarch64-linux-gnu.2.31, inputs/expected-aarch64.json).
+  # The arm64 leg reuses this leg's steps through a YAML alias (`*check-steps`).
   check:
+    name: "Build + smoke x86-64"
     needs: changes
     if: needs.changes.outputs.code == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false)
     runs-on: ubuntu-latest
@@ -126,22 +132,29 @@ jobs:
       # The Zig target of every native artifact (build/deps.ts); it also picks the expected digests (build/build.ts).
       SPROUTD_TARGET: x86_64-linux-gnu.2.31
     steps: &check-steps
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+      - name: Check out sproutd
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
           bun-version: 1.4.5
-      - run: bun install --frozen-lockfile
-      - run: bun run typecheck
-      - run: bun run lint:scripts
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+      - name: Typecheck scripts
+        run: bun run typecheck
+      - name: Lint scripts
+        run: bun run lint:scripts
       # Pinned Porffor, BearSSL, SQLite and Zig archives (build/deps.ts, SHA-256 verified).
-      - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+      - name: Cache pinned archives
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
           path: .sproutd-cache/archives
           key: sproutd-archives-${{ runner.arch }}-${{ hashFiles('build/deps.ts', 'vendor/toolchain/vendor/porffor-patched.json') }}
       # The patched Porffor tarball is not downloadable by itself: it ships in the public
       # sproutboat/packages repo (packages/toolchain/vendor/). A public read-only clone, no
       # token; the build re-verifies the tarball's SHA-256 (build/deps.ts).
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Check out sproutboat/packages vendor files
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           repository: sproutboat/packages
           ref: main
@@ -152,34 +165,34 @@ jobs:
           mkdir -p vendor/toolchain-vendor
           cp .sproutboat-packages/packages/toolchain/vendor/porffor-patched.tar.gz vendor/toolchain-vendor/
           cmp .sproutboat-packages/packages/toolchain/vendor/porffor-patched.json vendor/toolchain/vendor/porffor-patched.json
-      - name: Template base inputs (web classes, worker prelude, vendored uWebSockets patches, Porffor pin)
+      - name: Test template base inputs
         run: bun test test/a21-base-inputs.test.ts
       # The pinned-input downloads: the Zig mirror base and the download timeout. No network.
-      - name: Pinned-input downloads
+      - name: Test pinned-input downloads
         run: bun test test/deps-download.test.ts
       # The compile kit: the packer's file set and the kit's refusals, the packages pin against build/deps.ts,
       # and what the packer takes out of a generation. No build output needed.
-      - name: The compile kit
+      - name: Test compile kit
         run: bun test test/kit.test.ts
       # The Porffor child's JIT setting (SPROUTD_PORFFOR_FTL) and the one-CPU rule behind its default.
-      - name: The Porffor JIT setting
+      - name: Test Porffor JIT setting
         run: bun test test/compile-ftl.test.ts
       # The maintainer repin updater (build/repin.ts): only native-host-open may move.
-      - name: Native-host pin updater
+      - name: Test native-host pin updater
         run: bun test test/repin.test.ts
       # The front command (scripts/sproutd, bin/sproutd in the release) and the installer: POSIX sh, lint-clean, and
       # their unit tests (stub daemon, stub kit, stub bun, a fake GitHub for the latest-release lookup, a fake systemd for sproutd service). shellcheck is on GitHub's Ubuntu images.
-      - name: The front command and the installer
+      - name: Test front command and installer
         run: |
           if command -v shellcheck >/dev/null; then shellcheck -s sh --severity=warning scripts/sproutd scripts/install.sh scripts/stage-release.sh scripts/check-release.sh scripts/release-checksums.sh docker/build.sh; else echo "::warning::shellcheck is not on this runner"; fi
           sh -n scripts/sproutd && sh -n scripts/install.sh && sh -n scripts/stage-release.sh && sh -n scripts/check-release.sh && sh -n scripts/release-checksums.sh && sh -n docker/build.sh
           bun test test/sproutd-dispatcher.test.ts test/sproutd-service.test.ts test/install-script.test.ts test/release-scripts.test.ts
       # The release workflow file itself, checked with actionlint when the runner has it.
-      - name: The release workflow
+      - name: Check release workflow (actionlint)
         run: if command -v actionlint >/dev/null; then actionlint .github/workflows/release.yml; else echo "::notice::actionlint is not on this runner"; fi
       # The release gate (test/release-gate.sh, run by release.yml after a release is published): bash, lint-clean, and its dry run
       # (the version rule and the plan). The gate itself runs only on a tag, against the published assets.
-      - name: The release gate script
+      - name: Test release gate script
         run: |
           if command -v shellcheck >/dev/null; then shellcheck -s bash --severity=warning test/release-gate.sh test/sproutd-service-vm.sh test/container-smoke.sh; else echo "::warning::shellcheck is not on this runner"; fi
           bash -n test/release-gate.sh
@@ -193,94 +206,95 @@ jobs:
       # on the arm64 leg; the build exits 1 on a
       # difference). This repository ships the generation and runs it in open mode
       # (src/sandbox-open.h: rlimits only).
-      - run: bun run build out/ci
+      - name: Build generation and native host
+        run: bun run build out/ci
       # --- C++ header unit tests (self-contained, no build output, no root) ---
-      - name: Host route matching
+      - name: "C++ test: host route matching"
         run: c++ -std=c++17 -Wall -Wextra -Werror -o "$RUNNER_TEMP/host-routes-test" test/host-routes-test.cpp && "$RUNNER_TEMP/host-routes-test"
-      - name: Fork server path guard
+      - name: "C++ test: fork server path guard"
         run: c++ -std=c++17 -Wall -Wextra -Werror -o "$RUNNER_TEMP/fork-guard-test" test/fork-guard-test.cpp && "$RUNNER_TEMP/fork-guard-test"
-      - name: Config drop-ins
+      - name: "C++ test: config drop-ins"
         run: c++ -std=c++17 -Wall -Wextra -Werror -o "$RUNNER_TEMP/config-dropin-test" test/config-dropin-test.cpp && "$RUNNER_TEMP/config-dropin-test"
-      - name: Store gate client
+      - name: "C++ test: store gate client"
         run: c++ -std=c++17 -Wall -Wextra -Werror -o "$RUNNER_TEMP/gate-client-test" test/gate-client-test.cpp && "$RUNNER_TEMP/gate-client-test"
-      - name: Not-owner answer
+      - name: "C++ test: not-owner answer"
         run: c++ -std=c++17 -Wall -Wextra -Werror -o "$RUNNER_TEMP/not-owner-test" test/not-owner-test.cpp && "$RUNNER_TEMP/not-owner-test"
-      - name: Shard function
+      - name: "C++ test: shard function"
         run: c++ -std=c++17 -Wall -Wextra -Werror -o "$RUNNER_TEMP/shard-test" test/shard-test.cpp && "$RUNNER_TEMP/shard-test"
-      - name: Log line stamps
+      - name: "C++ test: log line stamps"
         run: c++ -std=c++17 -Wall -Wextra -Werror -o "$RUNNER_TEMP/log-stamp-test" test/log-stamp-test.cpp && "$RUNNER_TEMP/log-stamp-test"
-      - name: Egress limits
+      - name: "C++ test: egress limits"
         run: c++ -std=c++17 -Wall -Wextra -Werror -o "$RUNNER_TEMP/egress-limit-test" test/egress-limit-test.cpp && "$RUNNER_TEMP/egress-limit-test"
-      - name: Isolation level and pin
+      - name: "C++ test: isolation level and pin"
         run: c++ -std=c++17 -Wall -Wextra -Werror -o "$RUNNER_TEMP/isolation-test" test/isolation-test.cpp && "$RUNNER_TEMP/isolation-test"
-      - name: Parent guard
+      - name: "C++ test: parent guard"
         run: c++ -std=c++17 -Wall -Wextra -Werror -o "$RUNNER_TEMP/parent-guard-test" test/parent-guard-test.cpp && "$RUNNER_TEMP/parent-guard-test"
-      - name: App copies policy
+      - name: "C++ test: app copies policy"
         run: c++ -std=c++17 -Wall -Wextra -Werror -o "$RUNNER_TEMP/app-copies-test" test/app-copies-test.cpp && "$RUNNER_TEMP/app-copies-test"
-      - name: sproutd wrangler reader
+      - name: "C++ test: sproutd wrangler reader"
         run: c++ -std=c++17 -Wall -Wextra -Werror -o "$RUNNER_TEMP/sproutd-wrangler-test" test/sproutd-wrangler-test.cpp && "$RUNNER_TEMP/sproutd-wrangler-test"
-      - name: Static assets and the safe open
+      - name: "C++ test: static assets and the safe open"
         run: c++ -std=c++17 -Wall -Wextra -Werror -o "$RUNNER_TEMP/assets-serve-test" test/assets-serve-test.cpp && "$RUNNER_TEMP/assets-serve-test"
-      - name: Listen port probe
+      - name: "C++ test: listen port probe"
         run: c++ -std=c++17 -Wall -Wextra -Werror -o "$RUNNER_TEMP/listen-probe-test" test/listen-probe-test.cpp && "$RUNNER_TEMP/listen-probe-test"
       # An app's own listen port: what may be asked for and who keeps a port when two ask (src/app-ports.h).
-      - name: App ports
+      - name: "C++ test: app ports"
         run: c++ -std=c++17 -Wall -Wextra -Werror -o "$RUNNER_TEMP/app-ports-test" test/app-ports-test.cpp && "$RUNNER_TEMP/app-ports-test"
       # What the frontend accepts of a worker's reply (src/reply-rules.h).
-      - name: Reply rules
+      - name: "C++ test: reply rules"
         run: c++ -std=c++17 -Wall -Wextra -Werror -o "$RUNNER_TEMP/reply-rules-test" test/reply-rules-test.cpp && "$RUNNER_TEMP/reply-rules-test"
       # A request body's hold on its app's in-flight count goes back exactly once (src/body-hold.h).
-      - name: Body hold
+      - name: "C++ test: body hold"
         run: c++ -std=c++17 -Wall -Wextra -Werror -o "$RUNNER_TEMP/body-hold-test" test/body-hold-test.cpp && "$RUNNER_TEMP/body-hold-test"
       # --- Bun unit tests (no daemon, no infra) ---
-      - name: Split-unit shapes
+      - name: "Unit test: split-unit shapes"
         run: bun test test/split-unit.test.ts
-      - name: Admission hints
+      - name: "Unit test: admission hints"
         run: bun test test/admission-hints.test.ts
       # --- Open-mode smokes against the built daemon (no root, cgroup, Landlock, S3 or store) ---
-      - name: Fork server against a hostile frontend
+      - name: "Smoke: fork server against a hostile frontend"
         run: bun test/fork-server-test.ts out/ci/generation
-      - name: Log cap smoke
+      - name: "Smoke: log cap"
         run: bun test/log-cap-smoke.ts out/ci/generation/native-host
-      - name: Spinning worker smoke
+      - name: "Smoke: spinning worker"
         run: bun test/spin-smoke.ts out/ci/generation/native-host --mode plain
-      - name: Init-timer smoke
+      - name: "Smoke: init timer"
         run: bun test/init-timer-smoke.ts out/ci/generation/native-host
-      - name: Isolation pin smoke
+      - name: "Smoke: isolation pin"
         run: bun test/isolation-pin-smoke.ts out/ci/generation/native-host
-      - name: PID 1 smoke
+      - name: "Smoke: PID 1"
         run: bun test/pid1-smoke.ts out/ci/generation/native-host
-      - name: Deploy drain smoke
+      - name: "Smoke: deploy drain"
         run: bun test/deploy-drain-smoke.ts out/ci/generation/native-host
-      - name: App copies smoke
+      - name: "Smoke: app copies"
         run: bun test/app-copies-smoke.ts out/ci/generation/native-host
-      - name: sproutd serve smoke
+      - name: "Smoke: sproutd serve"
         run: bun test/sproutd-serve-smoke.ts out/ci/generation/native-host
       # An app's own listen port at the daemon: the config line, the admin verbs, SIGHUP, a refusal, keep-alive connections. Linux, no root.
-      - name: App ports smoke
+      - name: "Smoke: app ports"
         run: bun test/app-ports-smoke.ts out/ci/generation/native-host
       # A queue consumer on a class default export (WorkerEntrypoint) and one on an object, each compiled with the kit and served.
       # The kit links for the target it is packed for (SPROUTD_TARGET), so the arm64 leg compiles aarch64 modules and serves them.
-      - name: Queue consumer on a class export
+      - name: "Smoke: queue consumer on a class export"
         run: bun test/queue-class-smoke.ts out/ci/generation
-      - name: Signals smoke
+      - name: "Smoke: signals"
         run: bun test/term-signals-smoke.ts out/ci/generation/native-host
-      - name: Build-lever gate
+      - name: "Smoke: build-lever gate"
         run: bun test/compile-levers-gate.ts out/ci/generation
       # An idle worker wakes about 0.45 times a second, not twice, with the stand-in runtime (proof/serve-module.so). Linux, no root.
       # The wake-tail half (--part tail) is timing on one pinned CPU and --part do needs a compiled Durable Object app: both are run by hand.
-      - name: Idle wakeups smoke
+      - name: "Smoke: idle wakeups"
         run: bun test/idle-wake-smoke.ts out/ci/generation/native-host --part idle
       # The release files of this architecture, packed as release.yml packs them (scripts/stage-release.sh, build/kit.ts) and checked
       # (scripts/check-release.sh: checksums, layout, the daemon's ELF machine, the kit's manifest and target). `release-files` and `images` use them.
-      - name: Pack the release files
+      - name: Pack and check release files
         run: |
           set -eu
           mkdir -p dist
           scripts/stage-release.sh out/ci "$CI_RELEASE_VERSION" dist
           bun build/kit.ts out/ci "$CI_RELEASE_VERSION" --out dist
           sh scripts/check-release.sh dist "$CI_RELEASE_VERSION"
-      - name: Keep the release files for the jobs after this one
+      - name: Upload release-files artifact
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: release-files-${{ runner.arch }}
@@ -290,8 +304,9 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
-  # The arm64 leg of `check`: the same steps (the alias), on GitHub's arm64 runner.
+  # The arm64 leg of the build + smoke job: the same steps (the alias), on GitHub's arm64 runner.
   check-arm64:
+    name: "Build + smoke arm64"
     needs: changes
     if: needs.changes.outputs.code == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false)
     runs-on: ubuntu-24.04-arm
@@ -301,27 +316,32 @@ jobs:
       SPROUTD_TARGET: aarch64-linux-gnu.2.31
     steps: *check-steps
 
-  # The release files installed and run: scripts/install.sh installs the files `check` packed, served from a local web server as GitHub would serve
+  # The release files installed and run: scripts/install.sh installs the files the Build + smoke jobs packed, served from a local web server as GitHub would serve
   # them, and the installed kit compiles an app and the installed daemon serves it (test/release-pack-smoke.ts). It runs on the architecture
   # of the files, so the arm64 artifacts are installed, compiled with and served natively before any tag exists.
   release-files:
+    name: "Release install smoke x86-64"
     needs: [changes, check]
     if: needs.changes.outputs.code == 'true' && needs.changes.outputs.release == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false)
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps: &release-files-steps
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+      - name: Check out sproutd
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
           bun-version: 1.4.5
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+      - name: Download release-files artifact
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: release-files-${{ runner.arch }}
           path: dist
-      - name: Install the release files, compile an app with the kit, serve it
+      - name: Install release files and serve a compiled app
         run: bun test/release-pack-smoke.ts dist "$CI_RELEASE_VERSION"
 
   release-files-arm64:
+    name: "Release install smoke arm64"
     needs: [changes, check-arm64]
     if: needs.changes.outputs.code == 'true' && needs.changes.outputs.release == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false)
     runs-on: ubuntu-24.04-arm
@@ -332,17 +352,20 @@ jobs:
   # and tested (test/container-smoke.sh): the full image compiles an app, both images serve it, the slim one on a read-only root file system
   # as uid 65532, and `docker stop` ends the daemon cleanly. Nothing is pushed here; release.yml pushes, on a tag only.
   images:
+    name: "Container images x86-64"
     needs: [changes, check]
     if: needs.changes.outputs.code == 'true' && needs.changes.outputs.release == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false)
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps: &images-steps
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+      - name: Check out sproutd
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Download release-files artifact
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: release-files-${{ runner.arch }}
           path: dist
-      - name: Build both images
+      - name: Build full and slim images
         env:
           ARCH: ${{ runner.arch == 'ARM64' && 'arm64' || 'x64' }}
         run: |
@@ -350,7 +373,7 @@ jobs:
           docker/build.sh slim dist "$CI_RELEASE_VERSION" "$ARCH" --tag sproutd-ci:slim --load
           docker/build.sh full dist "$CI_RELEASE_VERSION" "$ARCH" --tag sproutd-ci:full --load
       # What the images weigh: the file system unpacked (docker export), and a gzip of docker save, which is close to what a registry transfers.
-      - name: Image sizes
+      - name: Report image sizes
         run: |
           set -eu
           for t in slim full; do
@@ -361,18 +384,20 @@ jobs:
             echo "sproutd-ci:$t: $unpacked bytes unpacked, about $compressed bytes compressed"
             echo "- \`$t\` ($(uname -m)): $unpacked bytes unpacked, about $compressed bytes compressed" >> "$GITHUB_STEP_SUMMARY"
           done
-      - name: Smoke test the images
+      - name: Smoke test full and slim images
         run: bash test/container-smoke.sh sproutd-ci:full sproutd-ci:slim
 
   images-arm64:
+    name: "Container images arm64"
     needs: [changes, check-arm64]
     if: needs.changes.outputs.code == 'true' && needs.changes.outputs.release == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false)
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 60
     steps: *images-steps
 
-  # The API crate (deploy/api-rs, sproutd-api): format, lint, its tests against a fake admin socket, a release build and the black-box suite.
+  # The Rust API crate (deploy/api-rs, sproutd-api): cargo fmt, clippy, unit tests, a release build and the adapter black-box suite.
   api:
+    name: "Rust API (fmt, clippy, test)"
     needs: changes
     if: needs.changes.outputs.code == 'true' && needs.changes.outputs.api == 'true'
     runs-on: ubuntu-latest
@@ -381,15 +406,22 @@ jobs:
       run:
         working-directory: deploy/api-rs
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Check out sproutd
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       # The runner image ships rustup: no third-party toolchain action to pin.
-      - run: rustup toolchain install stable --profile minimal --component rustfmt,clippy && rustup default stable
-      - run: cargo fmt --check
-      - run: cargo clippy --locked --all-targets -- -D warnings
-      - run: cargo test --locked
-      - run: cargo build --locked --release
+      - name: Install Rust toolchain (rustfmt, clippy)
+        run: rustup toolchain install stable --profile minimal --component rustfmt,clippy && rustup default stable
+      - name: Check formatting (cargo fmt)
+        run: cargo fmt --check
+      - name: Lint (cargo clippy)
+        run: cargo clippy --locked --all-targets -- -D warnings
+      - name: Run tests (cargo test)
+        run: cargo test --locked
+      - name: Build release binary (cargo build)
+        run: cargo build --locked --release
       # The black-box suite (deploy/adapter) against the release binary and a fake admin socket.
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
           bun-version: 1.4.5
       - name: Adapter black-box suite
@@ -398,11 +430,12 @@ jobs:
 
   # ASan + UBSan over the header unit tests (the native code we own that is built with
   # the system compiler, not Zig). These are the same self-contained C++17 files the
-  # `check` job builds, recompiled with the sanitizers. Runs on x86-64 only, when C++
-  # native sources/tests change; `check-arm64` still compiles and runs them on arm64.
+  # build + smoke job builds, recompiled with the sanitizers. Runs on x86-64 only, when C++
+  # native sources/tests change; the arm64 build + smoke job still compiles and runs them on arm64.
   # The full native-host binary is cross-compiled by Zig, whose sanitizer runtime for
   # the glibc target is not bundled; a full-host sanitizer build is a follow-up.
   asan:
+    name: "ASan C++ tests"
     needs: changes
     if: needs.changes.outputs.code == 'true' && needs.changes.outputs.native == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false)
     runs-on: ubuntu-latest
@@ -411,8 +444,9 @@ jobs:
       ASAN_OPTIONS: detect_leaks=0:halt_on_error=1
       UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      - name: ASan + UBSan on the header unit tests
+      - name: Check out sproutd
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Run C++ header tests with ASan + UBSan
         run: |
           set -euo pipefail
           for t in \
@@ -426,14 +460,16 @@ jobs:
 
   # The pre-publish gate (docs/prepublish.md) on every pull request (drafts included) and every push to main: no closed or
   # archived path in the tree, gitleaks with .gitleaks.toml, the licence check of deploy/api-rs, the licence fields and the
-  # corpus notices. Cheap, no build and no secrets. Make `prepublish` a required check in the branch protection.
+  # corpus notices. Cheap, no build and no secrets. It is a required check in the branch protection.
   prepublish:
-    name: prepublish
+    name: "Pre-publish gate"
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+      - name: Check out sproutd
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
           bun-version: 1.4.5
       # gitleaks and cargo-deny: pinned releases, each checked against its SHA-256 before it is unpacked.
@@ -449,7 +485,7 @@ jobs:
           echo "f035cdae94653ba549241b4ef9e442b35649e9f7f5c1ee462381571763a9ff8c  cargo-deny.tar.gz" | sha256sum -c -
           tar -xzf cargo-deny.tar.gz --strip-components=1 -C bin cargo-deny-0.22.3-x86_64-unknown-linux-musl/cargo-deny
           echo "$RUNNER_TEMP/tools/bin" >> "$GITHUB_PATH"
-      - name: Pre-publish gate
+      - name: Run pre-publish checks
         run: bun build/prepublish-check.ts
-      - name: Gate tests
+      - name: Run gate tests
         run: bun test test/prepublish-check.test.ts

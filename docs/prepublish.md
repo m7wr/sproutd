@@ -31,7 +31,7 @@ uniform).
    `node_modules/` are skipped. With `--moved-json` the gate also fails when a
    path in that file exists or its hashes are missing from the script's lists,
    so the lists cannot drift. `test/prepublish-check.test.ts` covers these cases;
-   CI runs both on every pull request (the `prepublish` job).
+   CI runs both on every pull request (the `Pre-publish gate` job).
 2. **Secrets (`gitleaks`).** Scans the tree with `.gitleaks.toml`, which extends
    the upstream rule set and adds the Sproutboat token prefixes (`sbk_`,
    `sbcloud_`, `sproutboat_`, `boat_`). Test fixtures and generated corpus
