@@ -1,4 +1,4 @@
-// One generation from pinned inputs:  bun build/build.ts [OUT] [--porffor=alpha-26] [--allow-new] [--host-only]
+// One generation from pinned inputs:  bun build/build.ts [OUT] [--porffor=alpha-26] [--allow-new] [--host-only] [--write-pins]
 //   SPROUTD_PROVIDER=hardened|open: which sandbox provider the host compiles in. `hardened` is the way a production
 //     generation is built: it fails when src/sandbox-hardened.h is missing instead of quietly building open. Without
 //     the switch the tree decides (the header's presence), as before.
@@ -20,17 +20,21 @@
 // Then checks the runtime's four digests against the channel's expected file (when it has one) and exits 1 on a
 // difference unless --allow-new. A Porffor or prelude change is expected to differ: update the
 // pins and the expected file together (the archived Porffor upgrade notes).
-import { existsSync, readFileSync } from "node:fs";
+// --write-pins (maintainer repin workflow only): with an open build, if only native-host-open
+// moved, rewrites that field in the channel's expected file and exits 0; refuses any other difference.
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { join, resolve } from "node:path";
 import { A21_LINE_CHANNEL } from "./a21/base";
 import { ROOT, TARGET, TARGET_ARCH } from "./deps";
 import { chooseProvider, recordedProvider } from "./provider";
+import { repinNativeHostOpen } from "./repin";
 
 const args = process.argv.slice(2).filter((a) => !a.startsWith("--"));
 const out = resolve(args[0] ?? join(ROOT, "out", `gen-${Date.now()}`));
 const hostOnly = process.argv.includes("--host-only");
 const allowNew = process.argv.includes("--allow-new");
+const writePins = process.argv.includes("--write-pins");
 // The expected digests of each channel's generation (the archived Porffor upgrade notes, "Generations and channels"); null: none yet.
 // Per target (build/deps.ts TARGET): x86-64 is inputs/expected.json, aarch64 (SPROUTD_TARGET=aarch64-linux-gnu.2.31) its own file.
 const EXPECTED = { "alpha-26": TARGET_ARCH === "aarch64" ? "inputs/expected-aarch64.json" : "inputs/expected.json" } as const;
@@ -72,6 +76,30 @@ function verify(): never {
   if (want && openBuild) want["native-host"] = pins?.["native-host-open"] ?? "unpinned-open-build";
   const same = want ? Object.entries(want).every(([k, v]) => got[k as keyof typeof got] === v) : null;
   console.log(JSON.stringify({ out: generation, channel, target: TARGET, provider, ...got, matchesExpected: same }, null, 2));
+  if (writePins) {
+    if (!openBuild) {
+      console.error("--write-pins only updates the open build's native-host-open pin (SPROUTD_PROVIDER=open)");
+      process.exit(1);
+    }
+    if (!file || !pins || !existsSync(join(ROOT, file))) {
+      console.error("--write-pins needs an existing expected file for this channel and target");
+      process.exit(1);
+    }
+    try {
+      const text = readFileSync(join(ROOT, file), "utf8");
+      const updated = repinNativeHostOpen(text, got, file);
+      if (updated === null) {
+        console.error(`${file}: native-host-open is already ${got["native-host"]}; nothing to write`);
+        process.exit(0);
+      }
+      writeFileSync(join(ROOT, file), updated);
+      console.error(`updated ${file}: native-host-open = ${got["native-host"]}`);
+      process.exit(0);
+    } catch (error) {
+      console.error(error instanceof Error ? error.message : String(error));
+      process.exit(1);
+    }
+  }
   if (same !== true && !allowNew) {
     console.error(file ? `the generation differs from ${file}: rebuild with --allow-new to accept a new one${openBuild ? ` (the open build's native-host is pinned as "native-host-open")` : ""}` : `${channel} has no expected file: build it with --allow-new`);
     process.exit(1);

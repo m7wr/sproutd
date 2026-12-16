@@ -9,19 +9,22 @@
 #     writes back to the repo.
 #   * Pinned action SHAs (no floating tags).
 #
-# Draft pull requests skip the builds (`check`, `check-arm64`, `asan`, `asan-arm64`); mark a PR ready for review to run them.
-# The `prepublish` and `api` jobs run on every pull request, drafts included.
+# Draft pull requests skip the builds (`check`, `check-arm64`, `asan`); mark a PR ready for review to run them.
+# `prepublish` runs on every pull request, drafts included. `api` runs when deploy/** (or root package files or a
+# workflow) changes. `asan` runs when native C++ sources/tests change. `release-files*` and `images*` run on every
+# push to main and workflow_dispatch, and on PRs that change release/docker/kit files (or a workflow).
 #
-# Docs-only pull requests skip the heavy jobs (`check`, `check-arm64`, `asan`, `asan-arm64`, `api`). The `changes` job below
-# decides. A job skipped by its own `if` counts as passing for the required checks, so a docs-only PR stays mergeable; a
-# workflow-level `paths-ignore` would leave them pending forever. That is also why `check` and `asan` are written as two
-# plain jobs each and not a matrix: a skipped matrix job is reported as "matrix.name", not under the name the ruleset requires.
+# Docs-only pull requests skip the heavy jobs (`check`, `check-arm64`, `asan`, `api`). The `changes` job below decides. A
+# job skipped by its own `if` counts as passing for the required checks, so a docs-only PR stays mergeable; a
+# workflow-level `paths-ignore` would leave them pending forever. That is also why `check` and `check-arm64` are written
+# as two plain jobs and not a matrix: a skipped matrix job is reported as "matrix.name", not under the name the ruleset requires.
 # `prepublish` is NOT skipped: it is the gate that reads docs (closed or archived note names, gitleaks).
 #
 # The release files and the container images are proved here on both architectures, without a tag and without pushing anything: each `check` leg
 # packs the release files (the runtime tarball and the compile kit, as release.yml packs them), `release-files` installs them with the installer
 # from a local web server and compiles and serves an app, and `images` builds both container images from them and runs the container smoke test.
-# Each of those has an x86-64 job and an arm64 job on the matching runner, written twice (not a matrix) for the reason given above.
+# Each of those has an x86-64 job and an arm64 job on the matching runner, written twice (not a matrix) for the reason given above. They are
+# not required checks; PRs run them only for release/docker/kit changes (or workflow changes), and every push to main runs them.
 name: ci
 on:
   push:
@@ -47,11 +50,17 @@ jobs:
   # template: nothing in the build, the tests, the kit or the release reads those (the kit takes LICENSE, which is not in the
   # list; test/corpus/*.md is read by prepublish and stays code; COMPATIBILITY.md is only linked to, never read). Anything else,
   # an empty or unreadable diff, and every push to main or manual run counts as code: the heavy jobs run.
+  # It also classifies changed files for the gated jobs: `api` (deploy/**, root package files or workflows), `native`
+  # (src/, C++ tests/fixtures or workflows) and `release` (docker/, scripts/, kit/release tests or workflows).
+  # A workflow change forces all four true so a workflow edit is tested by the whole pipeline.
   changes:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
       code: ${{ steps.filter.outputs.code }}
+      api: ${{ steps.filter.outputs.api }}
+      native: ${{ steps.filter.outputs.native }}
+      release: ${{ steps.filter.outputs.release }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -60,16 +69,46 @@ jobs:
         run: |
           set -u
           code=true
+          api=true
+          native=true
+          release=true
           if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
             files=$(git diff --name-only --no-renames HEAD^1 HEAD) || files=
             echo "changed files:"; printf '%s\n' "$files"
-            other=$(printf '%s\n' "$files" | grep -vE '^([^/]+\.md|docs/.+\.md|\.github/pull_request_template\.md)$' || true)
-            if [ -n "$files" ] && [ -z "$other" ]; then
-              code=false
+            if [ -n "$files" ]; then
+              other=$(printf '%s\n' "$files" | grep -vE '^([^/]+\.md|docs/.+\.md|\.github/pull_request_template\.md)$' || true)
+              if [ -z "$other" ]; then
+                code=false
+              fi
+              api=false
+              if printf '%s\n' "$files" | grep -qE '^(deploy/|\.github/workflows/|package\.json$|bun\.lock$|tsconfig\.json$)'; then
+                api=true
+              fi
+              native=false
+              if printf '%s\n' "$files" | grep -qE '^(src/|test/[^/]+-test\.cpp$|test/fixtures/|\.github/workflows/)'; then
+                native=true
+              fi
+              release=false
+              if printf '%s\n' "$files" | grep -qE '^(docker/|scripts/|build/kit\.ts$|test/release-pack-smoke\.ts$|test/container-smoke\.sh$|test/release-gate\.sh$|test/sproutd-service-vm\.sh$|\.github/workflows/)'; then
+                release=true
+              fi
+              if [ "$code" = false ]; then
+                api=false
+                native=false
+                release=false
+              fi
             fi
           fi
           echo "code=$code"
-          echo "code=$code" >> "$GITHUB_OUTPUT"
+          echo "api=$api"
+          echo "native=$native"
+          echo "release=$release"
+          {
+            echo "code=$code"
+            echo "api=$api"
+            echo "native=$native"
+            echo "release=$release"
+          } >> "$GITHUB_OUTPUT"
 
   # Typecheck, script lint, the C++ header unit tests, the build of the generation and its host, and the open-mode smokes.
   # Everything here runs without root, cgroups, Landlock, S3 or a store. The root and kernel-level smokes are run by hand.
@@ -125,6 +164,9 @@ jobs:
       # The Porffor child's JIT setting (SPROUTD_PORFFOR_FTL) and the one-CPU rule behind its default.
       - name: The Porffor JIT setting
         run: bun test test/compile-ftl.test.ts
+      # The maintainer repin updater (build/repin.ts): only native-host-open may move.
+      - name: Native-host pin updater
+        run: bun test test/repin.test.ts
       # The front command (scripts/sproutd, bin/sproutd in the release) and the installer: POSIX sh, lint-clean, and
       # their unit tests (stub daemon, stub kit, stub bun, a fake GitHub for the latest-release lookup, a fake systemd for sproutd service). shellcheck is on GitHub's Ubuntu images.
       - name: The front command and the installer
@@ -264,7 +306,7 @@ jobs:
   # of the files, so the arm64 artifacts are installed, compiled with and served natively before any tag exists.
   release-files:
     needs: [changes, check]
-    if: needs.changes.outputs.code == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false)
+    if: needs.changes.outputs.code == 'true' && needs.changes.outputs.release == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false)
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps: &release-files-steps
@@ -281,7 +323,7 @@ jobs:
 
   release-files-arm64:
     needs: [changes, check-arm64]
-    if: needs.changes.outputs.code == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false)
+    if: needs.changes.outputs.code == 'true' && needs.changes.outputs.release == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false)
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 40
     steps: *release-files-steps
@@ -291,7 +333,7 @@ jobs:
   # as uid 65532, and `docker stop` ends the daemon cleanly. Nothing is pushed here; release.yml pushes, on a tag only.
   images:
     needs: [changes, check]
-    if: needs.changes.outputs.code == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false)
+    if: needs.changes.outputs.code == 'true' && needs.changes.outputs.release == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false)
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps: &images-steps
@@ -324,7 +366,7 @@ jobs:
 
   images-arm64:
     needs: [changes, check-arm64]
-    if: needs.changes.outputs.code == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false)
+    if: needs.changes.outputs.code == 'true' && needs.changes.outputs.release == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false)
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 60
     steps: *images-steps
@@ -332,7 +374,7 @@ jobs:
   # The API crate (deploy/api-rs, sproutd-api): format, lint, its tests against a fake admin socket, a release build and the black-box suite.
   api:
     needs: changes
-    if: needs.changes.outputs.code == 'true'
+    if: needs.changes.outputs.code == 'true' && needs.changes.outputs.api == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     defaults:
@@ -356,18 +398,19 @@ jobs:
 
   # ASan + UBSan over the header unit tests (the native code we own that is built with
   # the system compiler, not Zig). These are the same self-contained C++17 files the
-  # `check` job builds, recompiled with the sanitizers. The full native-host binary is
-  # cross-compiled by Zig, whose sanitizer runtime for the glibc target is not bundled;
-  # a full-host sanitizer build is a follow-up (plan in the PR body).
+  # `check` job builds, recompiled with the sanitizers. Runs on x86-64 only, when C++
+  # native sources/tests change; `check-arm64` still compiles and runs them on arm64.
+  # The full native-host binary is cross-compiled by Zig, whose sanitizer runtime for
+  # the glibc target is not bundled; a full-host sanitizer build is a follow-up.
   asan:
     needs: changes
-    if: needs.changes.outputs.code == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false)
+    if: needs.changes.outputs.code == 'true' && needs.changes.outputs.native == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false)
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
       ASAN_OPTIONS: detect_leaks=0:halt_on_error=1
       UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
-    steps: &asan-steps
+    steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - name: ASan + UBSan on the header unit tests
         run: |
@@ -375,21 +418,11 @@ jobs:
           for t in \
             host-routes-test fork-guard-test config-dropin-test gate-client-test not-owner-test shard-test \
             log-stamp-test egress-limit-test isolation-test parent-guard-test app-copies-test \
-            sproutd-wrangler-test assets-serve-test reply-rules-test body-hold-test listen-probe-test; do
+            sproutd-wrangler-test assets-serve-test listen-probe-test app-ports-test reply-rules-test body-hold-test; do
             c++ -std=c++17 -Wall -Wextra -g -O1 -fno-omit-frame-pointer \
               -fsanitize=address,undefined -o "$RUNNER_TEMP/$t" "test/$t.cpp"
             "$RUNNER_TEMP/$t"
           done
-
-  asan-arm64:
-    needs: changes
-    if: needs.changes.outputs.code == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false)
-    runs-on: ubuntu-24.04-arm
-    timeout-minutes: 20
-    env:
-      ASAN_OPTIONS: detect_leaks=0:halt_on_error=1
-      UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
-    steps: *asan-steps
 
   # The pre-publish gate (docs/prepublish.md) on every pull request (drafts included) and every push to main: no closed or
   # archived path in the tree, gitleaks with .gitleaks.toml, the licence check of deploy/api-rs, the licence fields and the

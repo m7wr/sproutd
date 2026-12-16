@@ -118,3 +118,6 @@ loopback, a fake admin socket and local listeners.
   start and stop only those.
 - Do not hand-edit generated files (`inputs/shared-prelude.js`, `inputs/expected.json`,
   `test/corpus/**/*.generated.js`). Their origin is in `inputs/PROVENANCE.md`.
+- A change to native-host source/headers moves the open host digest. Maintainers repair
+  `inputs/expected.json` and `inputs/expected-aarch64.json` with `bun run build out/ci --write-pins`
+  on both targets or the `repin-native-host` workflow; see CONTRIBUTING.md.
