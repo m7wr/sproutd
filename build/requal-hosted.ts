@@ -258,6 +258,31 @@ function runShell(name: string, script: string, timeoutMs = 3600000): RunResult 
     finishedAt,
   };
 }
+function runShellStream(name: string, script: string, timeoutMs = 3600000): RunResult {
+  const started = Date.now();
+  const startedAt = new Date(started).toISOString();
+  const r = spawnSync("bash", ["-c", script], {
+    cwd: ROOT,
+    env: { ...process.env, REQUAL_ROOT: ROOT },
+    stdio: ["ignore", "inherit", "inherit"],
+    timeout: timeoutMs,
+  });
+  const finished = Date.now();
+  const finishedAt = new Date(finished).toISOString();
+  const logPath = join(LOGS, `${name}.log`);
+  const out = existsSync(logPath) ? readFileSync(logPath, "utf8") : "";
+  mkdirSync(EXPORT, { recursive: true });
+  writeFileSync(join(EXPORT, `log-${name}.txt`), out.slice(-2_000_000));
+  return {
+    code: r.status ?? 1,
+    out,
+    err: "",
+    all: out,
+    wallSec: Math.round((finished - started) / 100) / 10,
+    startedAt,
+    finishedAt,
+  };
+}
 function writeResult(name: string, data: Record<string, unknown>): void {
   const text = JSON.stringify(data, null, 2);
   mkdirSync(RESULTS, { recursive: true });
@@ -272,72 +297,91 @@ function taskError(name: string, r: RunResult, detail: string): Error {
 // ---------------------------------------------------------------------------------------------------------------------
 // Plan
 // ---------------------------------------------------------------------------------------------------------------------
-async function planMain(): Promise<void> {
+async function planBuildMain(): Promise<void> {
   ensureDirs();
   const startedAt = new Date().toISOString();
-  const t0 = Date.now();
   const sha = gitOut(ROOT, ["rev-parse", "HEAD"]);
   const cliSha = existsSync(WCLI) ? gitOut(WCLI, ["rev-parse", "HEAD"]) : "";
   console.log(`== plan: build generation (repo ${sha.slice(0, 12)}, cli ${cliSha.slice(0, 12)})`);
-  const build = runShell(
+  const build = runShellStream(
     "plan-build",
     `${envPreamble()}
 set -uo pipefail
 rm -rf out/requal out/requal.log
-if ! bun build/build.ts out/requal --allow-new > out/requal.log 2>&1; then
-  tail -60 out/requal.log
-  exit 1
-fi
-sed -n '/^{/,/^}/p' out/requal.log | tail -1
+bun build/build.ts out/requal --allow-new 2>&1 | tee out/requal.log | tee out/requal-hosted/logs/plan-build.log
 `,
-    1800000,
+    3600000,
   );
   if (build.code !== 0) throw taskError("plan-build", build, "generation build failed");
-  const buildSummary = extractJsonObject(build.out) as BuildSummary | undefined;
+  const buildLog = existsSync(join(ROOT, "out/requal.log")) ? readFileSync(join(ROOT, "out/requal.log"), "utf8") : build.out;
+  const buildSummary = extractJsonObject(buildLog) as BuildSummary | undefined;
   if (!buildSummary || !buildSummary.abi) throw taskError("plan-build", build, "no build summary JSON");
   console.log(
     `== generation ${String(buildSummary.abi).slice(0, 8)} built (provider ${buildSummary.provider ?? "?"}, matchesExpected ${String(buildSummary.matchesExpected)}, ${build.wallSec}s)`,
   );
   writeFileSync(join(EXPORT, "build-summary.json"), JSON.stringify(buildSummary, null, 2));
-  mkdirSync(GENERATION, { recursive: true });
+  const planBuild = {
+    schema: "sproutd-requal-hosted-v1",
+    repoCommit: sha,
+    cliCommit: cliSha,
+    cliRef: process.env.REQUAL_CLI_REF || "",
+    channel: buildSummary.channel,
+    startedAt,
+    sourceHash: sourceTreeHash(),
+    expected: DEFAULT_EXPECTED,
+    corpusShards: CORPUS_SHARDS,
+    buildSummary,
+    buildWallSec: build.wallSec,
+    buildFinishedAt: new Date().toISOString(),
+  };
+  writeFileSync(join(EXPORT, "plan-build.json"), JSON.stringify(planBuild, null, 2));
+  writeFileSync(join(LOGS, "plan-build-state.json"), JSON.stringify(planBuild, null, 2));
+}
 
-  // Warm the CLI toolchain cache once so shard runners do not each download Zig and compile the
-  // toolchain base. The actions/cache step saves ~/.cache/sproutboat at the end of this job.
-  const warm = runShell(
+async function planWarmMain(): Promise<void> {
+  ensureDirs();
+  console.log("== plan: warm CLI toolchain cache");
+  const warm = runShellStream(
     "plan-warm-cli",
     `${envPreamble()}
 set -uo pipefail
 rm -rf out/requal-warm-cli
 cp -R test/fixtures/copies-app out/requal-warm-cli
-if ! (cd out/requal-warm-cli && bun ${shq(join(WCLI, "src/main.ts"))} build "$PWD" --standalone) > out/requal-warm-cli.log 2>&1; then
-  tail -25 out/requal-warm-cli.log
-  exit 1
-fi
-rm -rf out/requal-warm-cli
-echo "REQUAL_WARM_OK"
+(cd out/requal-warm-cli && bun ${shq(join(WCLI, "src/main.ts"))} build "$PWD" --standalone) 2>&1 | tee out/requal-hosted/logs/plan-warm-cli.log
 `,
     1800000,
   );
-  if (warm.code !== 0 || !warm.out.includes("REQUAL_WARM_OK")) throw taskError("plan-warm-cli", warm, "CLI warm standalone build failed");
+  if (warm.code !== 0) throw taskError("plan-warm-cli", warm, "CLI warm standalone build failed");
+  rmSync(join(ROOT, "out/requal-warm-cli"), { recursive: true, force: true });
+  writeFileSync(join(EXPORT, "plan-warm.json"), JSON.stringify({ ok: true, wallSec: warm.wallSec }, null, 2));
   console.log(`== CLI cache warmed (${warm.wallSec}s)`);
+}
 
-  const ex = runShell(
+async function planExamplesMain(): Promise<void> {
+  ensureDirs();
+  console.log("== plan: warm Cloudflare examples cache");
+  const ex = runShellStream(
     "plan-fetch-examples",
     `${envPreamble()}
 set -uo pipefail
 rm -rf out/requal-a5-examples-plan
-if ! bun test/fetch-examples.ts out/requal-a5-examples-plan > out/requal-fetch-examples.log 2>&1; then
-  tail -25 out/requal-fetch-examples.log
-  exit 1
-fi
-rm -rf out/requal-a5-examples-plan
-echo "REQUAL_EXAMPLES_OK"
+bun test/fetch-examples.ts out/requal-a5-examples-plan 2>&1 | tee out/requal-hosted/logs/plan-fetch-examples.log
 `,
     900000,
   );
-  if (ex.code !== 0 || !ex.out.includes("REQUAL_EXAMPLES_OK")) throw taskError("plan-fetch-examples", ex, "examples fetch failed");
+  if (ex.code !== 0) throw taskError("plan-fetch-examples", ex, "examples fetch failed");
+  rmSync(join(ROOT, "out/requal-a5-examples-plan"), { recursive: true, force: true });
+  writeFileSync(join(EXPORT, "plan-examples.json"), JSON.stringify({ ok: true, wallSec: ex.wallSec }, null, 2));
   console.log(`== examples cache warmed (${ex.wallSec}s)`);
+}
 
+async function planPackMain(): Promise<void> {
+  ensureDirs();
+  let pb: any;
+  for (const p of [join(LOGS, "plan-build-state.json"), join(OUT, "plan/plan-build.json"), join(EXPORT, "plan-build.json")]) {
+    if (existsSync(p)) { pb = JSON.parse(readFileSync(p, "utf8")); break; }
+  }
+  if (!pb?.buildSummary) throw new Error("plan-build.json not found; run plan-build first");
   const pack = runShell(
     "plan-pack-generation",
     `set -euo pipefail
@@ -351,26 +395,38 @@ stat -c '%s' out/requal-hosted/export/generation.tgz
   );
   if (pack.code !== 0) throw taskError("plan-pack-generation", pack, "pack failed");
   const generationBytes = Number(pack.out.trim().split("\n").pop() || "0");
+  const warm = includesFile("plan-warm.json") ? JSON.parse(readFileSync(join(EXPORT, "plan-warm.json"), "utf8")) : null;
+  const ex = includesFile("plan-examples.json") ? JSON.parse(readFileSync(join(EXPORT, "plan-examples.json"), "utf8")) : null;
   const state = {
     schema: "sproutd-requal-hosted-v1",
-    repoCommit: sha,
-    cliCommit: cliSha,
-    cliRef: process.env.REQUAL_CLI_REF || "",
-    channel: buildSummary.channel,
-    startedAt,
-    wallSec: Math.round((Date.now() - t0) / 100) / 10,
-    sourceHash: sourceTreeHash(),
-    expected: DEFAULT_EXPECTED,
-    corpusShards: CORPUS_SHARDS,
+    repoCommit: pb.repoCommit,
+    cliCommit: pb.cliCommit,
+    cliRef: pb.cliRef,
+    channel: pb.channel,
+    startedAt: pb.startedAt,
+    wallSec: Math.round((Date.now() - Date.parse(pb.startedAt)) / 100) / 10,
+    sourceHash: pb.sourceHash,
+    expected: pb.expected,
+    corpusShards: pb.corpusShards,
     generationBytes,
-    buildSummary,
-    buildWallSec: build.wallSec,
-    cliWarmWallSec: warm.wallSec,
-    examplesWallSec: ex.wallSec,
+    buildSummary: pb.buildSummary,
+    buildWallSec: pb.buildWallSec,
+    cliWarmWallSec: warm?.wallSec ?? null,
+    examplesWallSec: ex?.wallSec ?? null,
   };
   writeFileSync(join(EXPORT, "state.json"), JSON.stringify(state, null, 2));
+  const startedAt = pb.startedAt;
   writeResult("plan", { kind: "plan", ok: true, startedAt, finishedAt: new Date().toISOString(), wallSec: state.wallSec, generationBytes });
-  console.log(`== plan done: generation ${String(buildSummary.abi).slice(0, 8)}, ${(generationBytes / 1048576).toFixed(1)} MiB artifact, ${state.wallSec}s`);
+  console.log(`== plan done: generation ${String(pb.buildSummary.abi).slice(0, 8)}, ${(generationBytes / 1048576).toFixed(1)} MiB artifact, ${state.wallSec}s`);
+}
+function includesFile(name: string): boolean {
+  return existsSync(join(EXPORT, name));
+}
+async function planMain(): Promise<void> {
+  await planBuildMain();
+  await planWarmMain();
+  await planExamplesMain();
+  await planPackMain();
 }
 
 function loadPlanState(): any {
@@ -1522,8 +1578,7 @@ function gateMain(): void {
     [
       `started ${state?.startedAt ?? "unknown"}, ${totalSec} s ago`,
       `backend github-hosted, shards ${SHARDS}, generation ${report.generation.abi ?? "?"}`,
-      `geration ${report.generation.abi ?? "?"} ${build?.matchesExpected ? "matchesExpected true" : "matchesExpected false"}`,
-      `admission cache ${admissionKey || "unchanged"}`,
+            `admission cache ${admissionKey || "unchanged"}`,
       green ? `done (tier porffor)` : `FAILED: ${failureMessage}`,
       "",
     ].join("\n"),
@@ -1567,6 +1622,10 @@ async function main(): Promise<void> {
     process.exit(0);
   }
   if (argv[0] === "plan") return await planMain();
+  if (argv[0] === "plan-build") return await planBuildMain();
+  if (argv[0] === "plan-warm") return await planWarmMain();
+  if (argv[0] === "plan-examples") return await planExamplesMain();
+  if (argv[0] === "plan-pack") return await planPackMain();
   if (argv[0] === "shard") {
     const idx = Number(argv[1]);
     if (!Number.isInteger(idx) || idx < 0 || idx >= SHARDS) throw new Error(`shard index must be 0..${SHARDS - 1}`);
@@ -1574,7 +1633,7 @@ async function main(): Promise<void> {
   }
   if (argv[0] === "density") return densityMain();
   if (argv[0] === "gate") return gateMain();
-  console.error("usage: bun build/requal-hosted.ts plan|shard <0..7>|density|gate|--set-date PATH DATE");
+  console.error("usage: bun build/requal-hosted.ts plan|plan-build|plan-warm|plan-examples|plan-pack|shard <0..7>|density|gate|--set-date PATH DATE");
   process.exit(2);
 }
 if (import.meta.main) {

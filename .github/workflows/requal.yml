@@ -61,6 +61,7 @@ concurrency:
 
 env:
   SPROUTD_CACHE: ${{ github.workspace }}/.sproutd-cache
+  SPROUTD_TARGET: x86_64-linux-gnu.2.31
   SPROUTD_EXAMPLES_CACHE: ${{ github.workspace }}/.cache/requal-examples
   REQUAL_EXPECTED: ${{ inputs.expected || 'test/requal-expected.json' }}
   REQUAL_CORPUS_SHARDS: ${{ inputs.corpus_shards || '14' }}
@@ -107,11 +108,11 @@ jobs:
       - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25
         with:
           path: .sproutd-cache/archives
-          key: sproutd-archives-${{ runner.os }}-${{ hashFiles('build/deps.ts', 'vendor/toolchain/vendor/porffor-patched.json') }}
+          key: sproutd-archives-${{ runner.arch }}-${{ hashFiles('build/deps.ts', 'vendor/toolchain/vendor/porffor-patched.json') }}
       - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25
         with:
           path: ~/.cache/sproutboat
-          key: sproutboat-cli-cache-v1-${{ runner.os }}
+          key: sproutboat-cli-cache-v1-${{ runner.arch }}
       - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25
         with:
           path: .cache/requal-examples
@@ -135,8 +136,14 @@ jobs:
           echo "XDG_RUNTIME_DIR=/run/user/$(id -u)" >> "$GITHUB_ENV"
           echo "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus" >> "$GITHUB_ENV"
           sudo ln -sf "$(command -v bun)" /usr/local/bin/bun
-      - name: Plan, build generation and warm shared caches
-        run: bun build/requal-hosted.ts plan
+      - name: Build generation
+        run: bun build/requal-hosted.ts plan-build
+      - name: Warm CLI toolchain cache
+        run: bun build/requal-hosted.ts plan-warm
+      - name: Warm Cloudflare examples cache
+        run: bun build/requal-hosted.ts plan-examples
+      - name: Pack lean generation
+        run: bun build/requal-hosted.ts plan-pack
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
@@ -190,11 +197,11 @@ jobs:
       - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25
         with:
           path: .sproutd-cache/archives
-          key: sproutd-archives-${{ runner.os }}-${{ hashFiles('build/deps.ts', 'vendor/toolchain/vendor/porffor-patched.json') }}
+          key: sproutd-archives-${{ runner.arch }}-${{ hashFiles('build/deps.ts', 'vendor/toolchain/vendor/porffor-patched.json') }}
       - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25
         with:
           path: ~/.cache/sproutboat
-          key: sproutboat-cli-cache-v1-${{ runner.os }}
+          key: sproutboat-cli-cache-v1-${{ runner.arch }}
       - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25
         with:
           path: .cache/requal-examples
