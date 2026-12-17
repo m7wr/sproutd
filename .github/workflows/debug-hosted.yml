@@ -5,12 +5,26 @@ on:
     branches: [debug/hosted-systemd]
 permissions:
   contents: read
+  actions: read
 jobs:
   probe:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
-      - name: Probe user scope delegation and cgroup nesting
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Download plan artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p plan
+          gh run download 50064829022 -R sproutboat/sproutd -n requal-artifact-plan -D plan
+          mkdir -p gen
+          tar -xzf plan/generation.tgz -C gen
+          ls -la gen/native-host | head
+      - name: Start user manager and run native-host
         run: |
           set -x
           sudo loginctl enable-linger "$USER" || true
@@ -18,19 +32,18 @@ jobs:
           for _ in $(seq 1 30); do [ -S "/run/user/$(id -u)/bus" ] && break; sleep 0.5; done
           export XDG_RUNTIME_DIR="/run/user/$(id -u)"
           export DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$(id -u)/bus"
-          systemd-run --user --scope --quiet --unit=probe-nest -p Delegate=yes -p MemoryMax=512M -p MemorySwapMax=0 bash -c '
-            set -x
-            id
-            P=$(cut -d: -f3 /proc/self/cgroup)
-            echo "cgroup=$P"
-            ls -la "/sys/fs/cgroup$P"
-            cat "/sys/fs/cgroup$P/cgroup.controllers" || true
-            cat "/sys/fs/cgroup$P/cgroup.subtree_control" || true
-            ls -ld "/sys/fs/cgroup$P"
-            mkdir -p "/sys/fs/cgroup$P/child" && echo mkdir_ok || echo mkdir_fail
-            echo "+memory +pids" > "/sys/fs/cgroup$P/cgroup.subtree_control" && echo subtree_ok || echo subtree_fail
-            cat "/sys/fs/cgroup$P/cgroup.subtree_control" || true
-            ls -la "/sys/fs/cgroup$P/child" || true
-          '; echo nest_rc=$?
-          systemd-run --user --quiet --unit=probe-svc -p MemoryMax=512M -p MemorySwapMax=0 bash -c 'cat /proc/self/cgroup; sleep 1'; echo svc_rc=$?
-          systemctl --user status --no-pager || true
+          D=/tmp/nd
+          rm -rf "$D"; mkdir -p "$D"
+          ln -s "$PWD/gen/native-host/module-a.so" "$D/module-a.so"
+          ln -s "$PWD/gen/native-host/libsprout-native.so" "$D/libsprout-native.so"
+          printf 'runtime %s\nstate apps\nport 0\ncgroup on\nadmin admin.sock\n' "$D" > "$D/on.conf"
+          printf 'runtime %s\nstate apps\nport 0\ncgroup off\nadmin admin.sock\n' "$D" > "$D/off.conf"
+          for mode in off on; do
+            echo "=== mode $mode"
+            timeout 8 systemd-run --user --scope --quiet --unit="probe-$mode" -p Delegate=yes -p MemoryMax=512M -p MemorySwapMax=0 "$PWD/gen/native-host/native-host" serve "$D/$mode.conf" > "/tmp/$mode.out" 2> "/tmp/$mode.err"
+            echo "rc=$?"
+            echo "--- stdout"; cat "/tmp/$mode.out"
+            echo "--- stderr"; cat "/tmp/$mode.err"
+          done
+          echo "=== show unit"
+          systemctl --user show probe-on.scope -p Delegate -p ControlGroup -p MemoryMax -p DelegateSubgroup --no-pager || true
