@@ -1,0 +1,324 @@
+name: requal
+
+# GitHub-hosted requalification (default backend).
+#
+# Runs on free public-repo standard GitHub-hosted runners (ubuntu-latest): one plan runner builds
+# the generation once, eight shard runners execute the fixed task slices from build/requal-hosted.ts
+# (probes, admission scans, A5, parity builds/answers, six smoke groups, reproducibility check),
+# one density runner runs the unchanged same-runner A/B/A/B gate, and one gate runner reconciles
+# every result against test/requal-expected.json and writes one green/red report.
+#
+# No BOAT_API_KEY, private repository, release credential or other secret is used. The public
+# packages and CLI repositories are read only through public checkouts; the workflow can also run
+# on a public CLI tag. Boat VMs remain an explicit optional mode in the private archive and in
+# build/requal-shard.ts documentation for snapshot/KVM/one-off spikes.
+#
+# Gate semantics are unchanged from the Boat requal driver: admission counts and rejected ids,
+# A5 49/3, parity 22 apps 850/850, 33 smoke suites/checks, clean reproducibility and the same-runner
+# density gate at 1000 apps / 1536M / 5000-of-5000 / oom_kill 0, with fail-closed missing-result
+# handling. All result artifacts are uploaded with if: always(); the gate job runs with if: always()
+# and fails the workflow when any result is missing or differs.
+#
+# Validation trigger on the feature branch; remove the push block before merging so the default
+# workflow is workflow_dispatch only (and workflow_call if a release workflow later calls it).
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "Sproutd ref to requalify (empty = this run's commit)"
+        required: false
+        default: ""
+        type: string
+      cli_ref:
+        description: "Public sproutboat/cli ref (empty/auto = v0.77.1 for alpha-26, main otherwise)"
+        required: false
+        default: ""
+        type: string
+      expected:
+        description: "Expected JSON path"
+        required: false
+        default: "test/requal-expected.json"
+        type: string
+      corpus_shards:
+        description: "Admission corpus shards (default 14)"
+        required: false
+        default: "14"
+        type: string
+      density_base_payload_url:
+        description: "Optional public URL/artifact for a new-generation density base payload"
+        required: false
+        default: ""
+        type: string
+  push:
+    branches: [chore/requal-hosted-1217]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: requal-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  SPROUTD_CACHE: ${{ github.workspace }}/.sproutd-cache
+  SPROUTD_EXAMPLES_CACHE: ${{ github.workspace }}/.cache/requal-examples
+  REQUAL_EXPECTED: ${{ inputs.expected || 'test/requal-expected.json' }}
+  REQUAL_CORPUS_SHARDS: ${{ inputs.corpus_shards || '14' }}
+  REQUAL_RUN_ID: hosted-${{ github.run_id }}-${{ github.run_attempt }}
+
+jobs:
+  plan:
+    name: "Plan and build generation (hosted)"
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+          persist-credentials: false
+      - name: Resolve CLI ref
+        id: cli
+        run: |
+          set -euo pipefail
+          CH=$(sed -n 's/^export const A21_LINE_CHANNEL: A21LineChannel = "\([^"]*\)";/\1/p' build/a21/base.ts)
+          echo "channel=$CH" >> "$GITHUB_OUTPUT"
+          REF="${{ inputs.cli_ref }}"
+          if [ -z "$REF" ] || [ "$REF" = "auto" ]; then
+            if [ "$CH" = "alpha-26" ]; then REF="v0.77.1"; else REF="main"; fi
+          fi
+          echo "ref=$REF" >> "$GITHUB_OUTPUT"
+          if [ "$REF" = "main" ] || [ "$CH" != "alpha-26" ]; then echo "link_packages=true" >> "$GITHUB_OUTPUT"; else echo "link_packages=false" >> "$GITHUB_OUTPUT"; fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: sproutboat/cli
+          ref: ${{ steps.cli.outputs.ref }}
+          path: out/requal-cli
+          persist-credentials: false
+      - if: steps.cli.outputs.link_packages == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: sproutboat/packages
+          ref: main
+          path: out/requal-packages
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        with:
+          bun-version: 1.4.5
+      - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25
+        with:
+          path: .sproutd-cache/archives
+          key: sproutd-archives-${{ runner.os }}-${{ hashFiles('build/deps.ts', 'vendor/toolchain/vendor/porffor-patched.json') }}
+      - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25
+        with:
+          path: ~/.cache/sproutboat
+          key: sproutboat-cli-cache-v1-${{ runner.os }}
+      - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25
+        with:
+          path: .cache/requal-examples
+          key: requal-examples-cloudflare-docs-2026-10-19
+      - name: Install dependencies and start user systemd manager
+        env:
+          LINK_PACKAGES: ${{ steps.cli.outputs.link_packages }}
+        run: |
+          set -euo pipefail
+          bun install --frozen-lockfile
+          (cd out/requal-cli && bun install --frozen-lockfile)
+          if [ "$LINK_PACKAGES" = "true" ]; then
+            for p in toolchain runtime wire; do
+              rm -rf "out/requal-cli/node_modules/@sproutboat/$p"
+              ln -s "$PWD/out/requal-packages/packages/$p" "out/requal-cli/node_modules/@sproutboat/$p"
+            done
+          fi
+          sudo loginctl enable-linger "$USER" || true
+          sudo systemctl start "user@$(id -u).service" || true
+          for _ in $(seq 1 30); do [ -S "/run/user/$(id -u)/bus" ] && break; sleep 0.5; done
+          echo "XDG_RUNTIME_DIR=/run/user/$(id -u)" >> "$GITHUB_ENV"
+          echo "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus" >> "$GITHUB_ENV"
+          sudo ln -sf "$(command -v bun)" /usr/local/bin/bun
+      - name: Plan, build generation and warm shared caches
+        run: bun build/requal-hosted.ts plan
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: requal-artifact-plan
+          path: out/requal-hosted/export
+          if-no-files-found: ignore
+          retention-days: 7
+
+  shards:
+    name: "Shard ${{ matrix.shard }} (hosted)"
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      max-parallel: 8
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5, 6, 7]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+          persist-credentials: false
+      - name: Resolve CLI ref
+        id: cli
+        run: |
+          set -euo pipefail
+          CH=$(sed -n 's/^export const A21_LINE_CHANNEL: A21LineChannel = "\([^"]*\)";/\1/p' build/a21/base.ts)
+          REF="${{ inputs.cli_ref }}"
+          if [ -z "$REF" ] || [ "$REF" = "auto" ]; then
+            if [ "$CH" = "alpha-26" ]; then REF="v0.77.1"; else REF="main"; fi
+          fi
+          echo "ref=$REF" >> "$GITHUB_OUTPUT"
+          if [ "$REF" = "main" ] || [ "$CH" != "alpha-26" ]; then echo "link_packages=true" >> "$GITHUB_OUTPUT"; else echo "link_packages=false" >> "$GITHUB_OUTPUT"; fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: sproutboat/cli
+          ref: ${{ steps.cli.outputs.ref }}
+          path: out/requal-cli
+          persist-credentials: false
+      - if: steps.cli.outputs.link_packages == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: sproutboat/packages
+          ref: main
+          path: out/requal-packages
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        with:
+          bun-version: 1.4.5
+      - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25
+        with:
+          path: .sproutd-cache/archives
+          key: sproutd-archives-${{ runner.os }}-${{ hashFiles('build/deps.ts', 'vendor/toolchain/vendor/porffor-patched.json') }}
+      - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25
+        with:
+          path: ~/.cache/sproutboat
+          key: sproutboat-cli-cache-v1-${{ runner.os }}
+      - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25
+        with:
+          path: .cache/requal-examples
+          key: requal-examples-cloudflare-docs-2026-10-19
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: requal-artifact-plan
+          path: out/requal-hosted/plan
+      - name: Install dependencies, unpack generation and start user systemd manager
+        env:
+          LINK_PACKAGES: ${{ steps.cli.outputs.link_packages }}
+        run: |
+          set -euo pipefail
+          bun install --frozen-lockfile
+          (cd out/requal-cli && bun install --frozen-lockfile)
+          if [ "$LINK_PACKAGES" = "true" ]; then
+            for p in toolchain runtime wire; do
+              rm -rf "out/requal-cli/node_modules/@sproutboat/$p"
+              ln -s "$PWD/out/requal-packages/packages/$p" "out/requal-cli/node_modules/@sproutboat/$p"
+            done
+          fi
+          mkdir -p out/requal/generation
+          tar -xzf out/requal-hosted/plan/generation.tgz -C out/requal/generation
+          sudo loginctl enable-linger "$USER" || true
+          sudo systemctl start "user@$(id -u).service" || true
+          for _ in $(seq 1 30); do [ -S "/run/user/$(id -u)/bus" ] && break; sleep 0.5; done
+          echo "XDG_RUNTIME_DIR=/run/user/$(id -u)" >> "$GITHUB_ENV"
+          echo "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus" >> "$GITHUB_ENV"
+          sudo ln -sf "$(command -v bun)" /usr/local/bin/bun
+      - name: Run shard tasks
+        run: bun build/requal-hosted.ts shard ${{ matrix.shard }}
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: requal-artifact-shard-${{ matrix.shard }}
+          path: out/requal-hosted/export
+          if-no-files-found: ignore
+          retention-days: 7
+
+  density:
+    name: "Density A/B/A/B (hosted)"
+    needs: [plan, shards]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        with:
+          bun-version: 1.4.5
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: requal-artifact-plan
+          path: out/requal-hosted/plan
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          pattern: requal-artifact-shard-*
+          merge-multiple: true
+          path: out/requal-hosted/downloads
+      - name: Fetch optional density base payload
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.density_base_payload_url != '' }}
+        run: |
+          set -euo pipefail
+          mkdir -p out/requal-hosted
+          curl -fsSL -o out/requal-hosted/base-payload.tgz "${{ inputs.density_base_payload_url }}"
+      - name: Unpack generation and start user systemd manager
+        run: |
+          set -euo pipefail
+          mkdir -p out/requal/generation
+          tar -xzf out/requal-hosted/plan/generation.tgz -C out/requal/generation
+          sudo loginctl enable-linger "$USER" || true
+          sudo systemctl start "user@$(id -u).service" || true
+          for _ in $(seq 1 30); do [ -S "/run/user/$(id -u)/bus" ] && break; sleep 0.5; done
+          echo "XDG_RUNTIME_DIR=/run/user/$(id -u)" >> "$GITHUB_ENV"
+          echo "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus" >> "$GITHUB_ENV"
+          sudo ln -sf "$(command -v bun)" /usr/local/bin/bun
+      - name: Run same-runner density gate
+        env:
+          REQUAL_DENSITY_BASE_PAYLOAD: ${{ github.event_name == 'workflow_dispatch' && inputs.density_base_payload_url != '' && 'out/requal-hosted/base-payload.tgz' || '' }}
+        run: bun build/requal-hosted.ts density
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: requal-artifact-density
+          path: out/requal-hosted/export
+          if-no-files-found: ignore
+          retention-days: 7
+
+  gate:
+    name: "Gate and report (hosted)"
+    needs: [plan, shards, density]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        with:
+          bun-version: 1.4.5
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        continue-on-error: true
+        with:
+          pattern: requal-artifact-*
+          merge-multiple: true
+          path: out/requal-hosted/downloads
+      - name: Reconcile gates and write green/red report
+        run: bun build/requal-hosted.ts gate
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: requal-report
+          path: |
+            out/requal-report.json
+            out/requal-report.md
+            out/requal-timings.json
+            out/requal.status
+            out/requal-plan.txt
+          if-no-files-found: ignore
+          retention-days: 14
