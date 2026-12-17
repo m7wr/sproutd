@@ -49,8 +49,6 @@ on:
         required: false
         default: ""
         type: string
-  push:
-    branches: [chore/requal-hosted-1217]
 
 permissions:
   contents: read

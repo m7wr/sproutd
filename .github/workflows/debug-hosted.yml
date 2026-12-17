@@ -1,0 +1,28 @@
+name: debug-hosted
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Probe systemd user manager and cgroup scopes
+        run: |
+          set -x
+          id
+          echo "USER=$USER uid=$(id -u}"
+          ls -ld "/run/user/$(id -u)" || true
+          sudo loginctl enable-linger "$USER" || true
+          sudo systemctl start "user@$(id -u).service" || true
+          for _ in $(seq 1 30); do [ -S "/run/user/$(id -u)/bus" ] && break; sleep 0.5; done
+          ls -la "/run/user/$(id -u)" || true
+          export XDG_RUNTIME_DIR="/run/user/$(id -u)"
+          export DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$(id -u)/bus"
+          systemctl --user status --no-pager || true
+          systemd-run --user --scope --quiet --unit=probe-sd -p MemoryMax=512M -p MemorySwapMax=0 true; echo user_scope_rc=$?
+          systemd-run --user --quiet --unit=probe-sd2 -p MemoryMax=512M -p MemorySwapMax=0 sh -c 'cat /proc/self/cgroup'; echo user_service_rc=$?
+          sudo systemd-run --scope --quiet --unit=probe-root -p MemoryMax=512M -p MemorySwapMax=0 true; echo root_scope_rc=$?
+          sudo systemd-run --scope --quiet --unit=probe-root2 -p Delegate=yes -p MemoryMax=512M -p MemorySwapMax=0 sh -c 'cat /proc/self/cgroup; ls /sys/fs/cgroup | head'; echo root_scope_delegate_rc=$?
+          ps -ef | grep -E 'systemd|dbus' | head -30
+          ls -la "/run/user/$(id -u)" || true
