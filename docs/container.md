@@ -1,8 +1,5 @@
 # Run with Docker or Podman
 
-> **Next release.** The images described here are published with the next sproutd release. Until then there is no image to pull; the
-> files that build them are in [docker/](../docker/).
-
 sproutd runs in a container without the installer. Each release publishes two images for `linux/amd64` and `linux/arm64` on
 `ghcr.io/sproutboat/sproutd`. Both run as a non-root user and work on a read-only root file system.
 

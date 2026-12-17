@@ -1,7 +1,7 @@
 # sproutd
 
 > [!WARNING]
-> **sproutd is alpha.** Use it for small apps you trust on one Linux x86-64 server with glibc, and on Linux arm64 from the next release. Do not use it yet for untrusted code, large server-rendered frameworks, CPU-heavy workloads (about 2.7 times workerd's time), or apps that need the unsupported features below.
+> **sproutd is alpha.** Use it for small apps you trust on one Linux x86-64 or arm64 server with glibc. Do not use it yet for untrusted code, large server-rendered frameworks, CPU-heavy workloads (about 2.7 times workerd's time), or apps that need the unsupported features below.
 >
 > Partial or limited (full table: [COMPATIBILITY.md](COMPATIBILITY.md)): compatibility breadth (34 of 41 Cloudflare Workers examples and 8 of 26 real templates and Hono apps match workerd), `nodejs_compat` (a subset of Node modules), static assets (by default; `_headers`, `_redirects`, `.assetsignore` and `base_path` still need `--experimental`), the Cache API, `HTMLRewriter`, Analytics Engine, streams, and computed `import()`/`require()`. Not supported: WebAssembly, `eval`/`new Function`, CommonJS entries, `XMLHttpRequest`, image resizing, Workflows, Tail Workers, Secrets Store, Containers, Browser Rendering, Hyperdrive, Vectorize, Workers AI and Email. Static data is limited to 526,128 bytes per app.
 >
@@ -28,7 +28,7 @@ memory.
 
 On Linux x86-64 with glibc (sproutd and the Bun it compiles with are glibc programs: Alpine and
 other musl systems, and NixOS without nix-ld, are not supported), with `curl`, `tar` and `unzip`
-(`unzip` is not needed with `--no-bun`). Linux arm64 is supported from the next release: the same command installs it there, and the files are
+(`unzip` is not needed with `--no-bun`). Linux arm64 is supported on the same terms: the same command installs it there, and the files are
 `sproutd-VERSION-linux-arm64.tar.gz` and `sproutd-kit-VERSION-linux-arm64.tar.gz`. To run sproutd in a container instead, see
 [Run with Docker or Podman](#run-with-docker-or-podman).
 
@@ -90,8 +90,6 @@ daemon's directory. A hand install has no Bun of its own, so it compiles with
 [RELEASING.md](RELEASING.md) shows how to verify a release's provenance.
 
 ## Run with Docker or Podman
-
-> Available from the next release; until then there is no image to pull.
 
 Each release publishes two images, for `linux/amd64` and `linux/arm64`, on `ghcr.io/sproutboat/sproutd`. They run as a non-root user and
 work on a read-only root file system. `:slim` (about 35 MB unpacked) serves apps that are compiled already. `:latest` also has the compile
@@ -252,8 +250,8 @@ The full table is in [COMPATIBILITY.md](COMPATIBILITY.md).
 
 ### Limits
 
-- **Linux only, x86-64 and arm64.** Releases up to 2026.12.14 are x86-64 only; the arm64 build is published
-  from the next release. There is no macOS or Windows daemon: compile there, serve on Linux.
+- **Linux only, x86-64 and arm64.** Releases up to 2026.12.14 are x86-64 only; this release publishes
+  the arm64 build alongside it. There is no macOS or Windows daemon: compile there, serve on Linux.
 - **About 1 MiB of static data per app.** Data compiled into a module (strings, large
   tables, inlined assets) has a 1 MiB region, and the shared runtime uses part of it, so an
   app has 526,128 bytes. An app over it is refused at compile with
