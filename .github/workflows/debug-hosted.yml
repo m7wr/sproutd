@@ -14,7 +14,7 @@ jobs:
         run: |
           set -x
           id
-          echo "USER=$USER uid=$(id -u}"
+          echo "USER=$USER uid=$(id -u)"
           ls -ld "/run/user/$(id -u)" || true
           sudo loginctl enable-linger "$USER" || true
           sudo systemctl start "user@$(id -u).service" || true
