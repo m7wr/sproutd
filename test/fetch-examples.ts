@@ -33,7 +33,7 @@ if (!atPinnedCommit()) {
   git(cache, "config", "core.sparseCheckout", "true");
   git(cache, "sparse-checkout", "init", "--cone");
   git(cache, "sparse-checkout", "set", "src/content/docs/workers/examples");
-  git(cache, "fetch", "-q", "--depth", "1", "origin", DOCS_SHA);
+  git(cache, "fetch", "-q", "--depth", "1", "--filter=blob:none", "origin", DOCS_SHA);
   git(cache, "checkout", "-q", "FETCH_HEAD");
   if (!atPinnedCommit()) throw new Error(`${cache} is not at ${DOCS_SHA}`);
 }
