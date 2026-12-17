@@ -10,22 +10,27 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - name: Probe systemd user manager and cgroup scopes
+      - name: Probe user scope delegation and cgroup nesting
         run: |
           set -x
-          id
-          echo "USER=$USER uid=$(id -u)"
-          ls -ld "/run/user/$(id -u)" || true
           sudo loginctl enable-linger "$USER" || true
           sudo systemctl start "user@$(id -u).service" || true
           for _ in $(seq 1 30); do [ -S "/run/user/$(id -u)/bus" ] && break; sleep 0.5; done
-          ls -la "/run/user/$(id -u)" || true
           export XDG_RUNTIME_DIR="/run/user/$(id -u)"
           export DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$(id -u)/bus"
+          systemd-run --user --scope --quiet --unit=probe-nest -p Delegate=yes -p MemoryMax=512M -p MemorySwapMax=0 bash -c '
+            set -x
+            id
+            P=$(cut -d: -f3 /proc/self/cgroup)
+            echo "cgroup=$P"
+            ls -la "/sys/fs/cgroup$P"
+            cat "/sys/fs/cgroup$P/cgroup.controllers" || true
+            cat "/sys/fs/cgroup$P/cgroup.subtree_control" || true
+            ls -ld "/sys/fs/cgroup$P"
+            mkdir -p "/sys/fs/cgroup$P/child" && echo mkdir_ok || echo mkdir_fail
+            echo "+memory +pids" > "/sys/fs/cgroup$P/cgroup.subtree_control" && echo subtree_ok || echo subtree_fail
+            cat "/sys/fs/cgroup$P/cgroup.subtree_control" || true
+            ls -la "/sys/fs/cgroup$P/child" || true
+          '; echo nest_rc=$?
+          systemd-run --user --quiet --unit=probe-svc -p MemoryMax=512M -p MemorySwapMax=0 bash -c 'cat /proc/self/cgroup; sleep 1'; echo svc_rc=$?
           systemctl --user status --no-pager || true
-          systemd-run --user --scope --quiet --unit=probe-sd -p MemoryMax=512M -p MemorySwapMax=0 true; echo user_scope_rc=$?
-          systemd-run --user --quiet --unit=probe-sd2 -p MemoryMax=512M -p MemorySwapMax=0 sh -c 'cat /proc/self/cgroup'; echo user_service_rc=$?
-          sudo systemd-run --scope --quiet --unit=probe-root -p MemoryMax=512M -p MemorySwapMax=0 true; echo root_scope_rc=$?
-          sudo systemd-run --scope --quiet --unit=probe-root2 -p Delegate=yes -p MemoryMax=512M -p MemorySwapMax=0 sh -c 'cat /proc/self/cgroup; ls /sys/fs/cgroup | head'; echo root_scope_delegate_rc=$?
-          ps -ef | grep -E 'systemd|dbus' | head -30
-          ls -la "/run/user/$(id -u)" || true
