@@ -1,0 +1,447 @@
+name: requal
+
+# GitHub-hosted requalification (tightened Option A: per-job local hardened rebuild).
+#
+# Dispatch-only on the public repository. Every building job uses the protected GitHub
+# Environment `requal-hardened` (restricted to main, owner as required reviewer) whose
+# environment secrets hold a read-only GitHub App installation token scoped to
+# sproutboat/cloud (contents: read). The token is minted per job by a pinned action,
+# passed only to checkout/fetch steps with persist-credentials: false, and never to
+# builds, tests, artifacts, caches or the archive.
+#
+# Each shard job and the density job fetches ONLY the two Cloud overlay headers
+# (src/sandbox-hardened.h and src/quota-common.h at the pinned Cloud commit), then
+# rebuilds the hardened generation locally from public source with SPROUTD_PROVIDER=hardened,
+# Bun 1.4.5 and SPROUTD_TARGET=x86_64-linux-gnu.2.31. The build asserts the hardened
+# provider in both manifests and the expected digests in inputs/expected.json. No hardened
+# generation, binary, object, cache or build log is uploaded or cached; the build log is
+# captured to a private temp file, parsed and deleted (only success/digest or generic
+# failure is printed). Public pinned archives, the public CLI toolchain cache and the
+# public Cloudflare examples cache are the only caches.
+#
+# Gate semantics are unchanged from the Boat requal driver: admission counts and rejected
+# ids, A5 49/3, parity 22 apps 850/850, all 33 smokes, clean reproducibility, true
+# same-runner A/B/A/B density at 1000 apps / 1536M / 5000-of-5000 / oom_kill 0 (base
+# payload required; no A/A fallback), fail-closed missing-result handling, and one
+# green/red report. Public non-hardened gate artifacts only.
+on:
+  workflow_dispatch:
+    inputs:
+      density_base_payload_url:
+        description: "Required: https URL of the 53 MiB production density base payload (Cloud-hosted URL uses the read token; default empty fails closed)"
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: requal-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  SPROUTD_CACHE: ${{ github.workspace }}/.sproutd-cache
+  SPROUTD_TARGET: x86_64-linux-gnu.2.31
+  SPROUTD_EXAMPLES_CACHE: ${{ github.workspace }}/.cache/requal-examples
+  REQUAL_EXPECTED: test/requal-expected.json
+  REQUAL_CORPUS_SHARDS: "14"
+  REQUAL_RUN_ID: hosted-${{ github.run_id }}-${{ github.run_attempt }}
+
+jobs:
+  plan:
+    name: "Warm public caches (hosted)"
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Resolve CLI ref
+        id: cli
+        run: |
+          set -euo pipefail
+          CH=$(sed -n 's/^export const A21_LINE_CHANNEL: A21LineChannel = "\([^"]*\)";/\1/p' build/a21/base.ts)
+          if [ "$CH" = "alpha-26" ]; then
+            REF="v0.77.1"
+            LINK="false"
+          else
+            REF="main"
+            LINK="true"
+          fi
+          echo "ref=$REF" >> "$GITHUB_OUTPUT"
+          echo "link_packages=$LINK" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: sproutboat/cli
+          ref: ${{ steps.cli.outputs.ref }}
+          path: out/requal-cli
+          persist-credentials: false
+      - if: steps.cli.outputs.link_packages == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: sproutboat/packages
+          ref: main
+          path: out/requal-packages
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: 1.4.5
+      - name: Cache public pinned archives
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: .sproutd-cache/archives
+          key: sproutd-archives-${{ runner.arch }}-${{ hashFiles('build/deps.ts', 'vendor/toolchain/vendor/porffor-patched.json') }}
+      - name: Cache public CLI toolchain
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: ~/.cache/sproutboat
+          key: sproutboat-cli-cache-v1-${{ runner.arch }}
+      - name: Cache public examples
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: .cache/requal-examples
+          key: requal-examples-cloudflare-docs-2026-10-19
+      - name: Install dependencies and link CLI packages
+        env:
+          LINK_PACKAGES: ${{ steps.cli.outputs.link_packages }}
+        run: |
+          set -euo pipefail
+          bun install --frozen-lockfile
+          (cd out/requal-cli && bun install --frozen-lockfile)
+          if [ "$LINK_PACKAGES" = "true" ]; then
+            for p in toolchain runtime wire; do
+              rm -rf "out/requal-cli/node_modules/@sproutboat/$p"
+              ln -s "$PWD/out/requal-packages/packages/$p" "out/requal-cli/node_modules/@sproutboat/$p"
+            done
+          fi
+      - name: Preflight density base payload input
+        env:
+          REQUAL_DENSITY_BASE_PAYLOAD_URL: ${{ inputs.density_base_payload_url }}
+        run: |
+          set -euo pipefail
+          if [ -z "$REQUAL_DENSITY_BASE_PAYLOAD_URL" ]; then
+            echo "::error::density_base_payload_url is required for true A/B/A/B density (no A/A fallback)"
+            exit 1
+          fi
+          case "$REQUAL_DENSITY_BASE_PAYLOAD_URL" in
+            https://*) ;;
+            *)
+              echo "::error::density_base_payload_url must be an https URL"
+              exit 1
+              ;;
+          esac
+      - name: Warm public caches and write plan metadata
+        env:
+          REQUAL_CLI_REF: ${{ steps.cli.outputs.ref }}
+        run: bun build/requal-hosted.ts plan
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: requal-artifact-plan
+          path: out/requal-hosted/export/result-plan.json
+          if-no-files-found: ignore
+          retention-days: 7
+
+  shards:
+    name: "Shard ${{ matrix.shard }} (hosted)"
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    environment: requal-hardened
+    env:
+      SPROUTD_PROVIDER: hardened
+    strategy:
+      fail-fast: false
+      max-parallel: 8
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5, 6, 7]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Resolve CLI ref
+        id: cli
+        run: |
+          set -euo pipefail
+          CH=$(sed -n 's/^export const A21_LINE_CHANNEL: A21LineChannel = "\([^"]*\)";/\1/p' build/a21/base.ts)
+          if [ "$CH" = "alpha-26" ]; then
+            REF="v0.77.1"
+            LINK="false"
+          else
+            REF="main"
+            LINK="true"
+          fi
+          echo "ref=$REF" >> "$GITHUB_OUTPUT"
+          echo "link_packages=$LINK" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: sproutboat/cli
+          ref: ${{ steps.cli.outputs.ref }}
+          path: out/requal-cli
+          persist-credentials: false
+      - if: steps.cli.outputs.link_packages == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: sproutboat/packages
+          ref: main
+          path: out/requal-packages
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: 1.4.5
+      - name: Cache public pinned archives
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: .sproutd-cache/archives
+          key: sproutd-archives-${{ runner.arch }}-${{ hashFiles('build/deps.ts', 'vendor/toolchain/vendor/porffor-patched.json') }}
+      - name: Cache public CLI toolchain
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: ~/.cache/sproutboat
+          key: sproutboat-cli-cache-v1-${{ runner.arch }}
+      - name: Cache public examples
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: .cache/requal-examples
+          key: requal-examples-cloudflare-docs-2026-10-19
+      - name: Mint read-only Cloud token
+        id: cloud-token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ secrets.SPROUTD_APP_CLIENT_ID }}
+          private-key: ${{ secrets.SPROUTD_APP_PRIVATE_KEY }}
+          owner: sproutboat
+          repositories: cloud
+          permission-contents: read
+      - name: Fetch two Cloud overlay headers at the pinned commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: sproutboat/cloud
+          ref: 4bd427ff2d74cd69ce0e3035200d8d9d9109dc69
+          token: ${{ steps.cloud-token.outputs.token }}
+          path: out/requal-cloud
+          persist-credentials: false
+          sparse-checkout: |
+            fleet/sproutd-closed/overlay/src/sandbox-hardened.h
+            fleet/sproutd-closed/overlay/src/quota-common.h
+          sparse-checkout-cone-mode: false
+      - name: Install only the two overlay headers and drop the Cloud checkout
+        run: |
+          set -euo pipefail
+          C="out/requal-cloud/fleet/sproutd-closed/overlay/src"
+          test "$(sha256sum "$C/sandbox-hardened.h" | cut -d' ' -f1)" = "507115351e66b5e1f0b7ed7279fc19368d9e08a05c0ffbe03eb915895cdbfb50"
+          test "$(sha256sum "$C/quota-common.h" | cut -d' ' -f1)" = "964eca90d3c5c1c69f09535710a23383565c6dba550283d7d79664dd22e851b8"
+          cp "$C/sandbox-hardened.h" src/sandbox-hardened.h
+          cp "$C/quota-common.h" src/quota-common.h
+          rm -rf out/requal-cloud
+      - name: Install dependencies, link CLI packages and start user systemd manager
+        env:
+          LINK_PACKAGES: ${{ steps.cli.outputs.link_packages }}
+        run: |
+          set -euo pipefail
+          bun install --frozen-lockfile
+          (cd out/requal-cli && bun install --frozen-lockfile)
+          if [ "$LINK_PACKAGES" = "true" ]; then
+            for p in toolchain runtime wire; do
+              rm -rf "out/requal-cli/node_modules/@sproutboat/$p"
+              ln -s "$PWD/out/requal-packages/packages/$p" "out/requal-cli/node_modules/@sproutboat/$p"
+            done
+          fi
+          sudo loginctl enable-linger "$USER" || true
+          sudo systemctl start "user@$(id -u).service" || true
+          for _ in $(seq 1 30); do [ -S "/run/user/$(id -u)/bus" ] && break; sleep 0.5; done
+          echo "XDG_RUNTIME_DIR=/run/user/$(id -u)" >> "$GITHUB_ENV"
+          echo "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus" >> "$GITHUB_ENV"
+          sudo ln -sf "$(command -v bun)" /usr/local/bin/bun
+      - name: Build hardened generation locally (log kept private)
+        env:
+          SPROUTD_PROVIDER: hardened
+        run: bun build/requal-hosted.ts build
+      - name: Run shard tasks
+        run: bun build/requal-hosted.ts shard ${{ matrix.shard }}
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: requal-artifact-shard-${{ matrix.shard }}
+          path: out/requal-hosted/export
+          if-no-files-found: ignore
+          retention-days: 7
+
+  density:
+    name: "Density A/B/A/B (hosted)"
+    needs: [plan, shards]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    environment: requal-hardened
+    env:
+      SPROUTD_PROVIDER: hardened
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Resolve CLI ref
+        id: cli
+        run: |
+          set -euo pipefail
+          CH=$(sed -n 's/^export const A21_LINE_CHANNEL: A21LineChannel = "\([^"]*\)";/\1/p' build/a21/base.ts)
+          if [ "$CH" = "alpha-26" ]; then
+            REF="v0.77.1"
+            LINK="false"
+          else
+            REF="main"
+            LINK="true"
+          fi
+          echo "ref=$REF" >> "$GITHUB_OUTPUT"
+          echo "link_packages=$LINK" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: sproutboat/cli
+          ref: ${{ steps.cli.outputs.ref }}
+          path: out/requal-cli
+          persist-credentials: false
+      - if: steps.cli.outputs.link_packages == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: sproutboat/packages
+          ref: main
+          path: out/requal-packages
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: 1.4.5
+      - name: Cache public pinned archives
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: .sproutd-cache/archives
+          key: sproutd-archives-${{ runner.arch }}-${{ hashFiles('build/deps.ts', 'vendor/toolchain/vendor/porffor-patched.json') }}
+      - name: Cache public CLI toolchain
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: ~/.cache/sproutboat
+          key: sproutboat-cli-cache-v1-${{ runner.arch }}
+      - name: Cache public examples
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: .cache/requal-examples
+          key: requal-examples-cloudflare-docs-2026-10-19
+      - name: Mint read-only Cloud token
+        id: cloud-token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ secrets.SPROUTD_APP_CLIENT_ID }}
+          private-key: ${{ secrets.SPROUTD_APP_PRIVATE_KEY }}
+          owner: sproutboat
+          repositories: cloud
+          permission-contents: read
+      - name: Fetch two Cloud overlay headers at the pinned commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: sproutboat/cloud
+          ref: 4bd427ff2d74cd69ce0e3035200d8d9d9109dc69
+          token: ${{ steps.cloud-token.outputs.token }}
+          path: out/requal-cloud
+          persist-credentials: false
+          sparse-checkout: |
+            fleet/sproutd-closed/overlay/src/sandbox-hardened.h
+            fleet/sproutd-closed/overlay/src/quota-common.h
+          sparse-checkout-cone-mode: false
+      - name: Install only the two overlay headers and drop the Cloud checkout
+        run: |
+          set -euo pipefail
+          C="out/requal-cloud/fleet/sproutd-closed/overlay/src"
+          test "$(sha256sum "$C/sandbox-hardened.h" | cut -d' ' -f1)" = "507115351e66b5e1f0b7ed7279fc19368d9e08a05c0ffbe03eb915895cdbfb50"
+          test "$(sha256sum "$C/quota-common.h" | cut -d' ' -f1)" = "964eca90d3c5c1c69f09535710a23383565c6dba550283d7d79664dd22e851b8"
+          cp "$C/sandbox-hardened.h" src/sandbox-hardened.h
+          cp "$C/quota-common.h" src/quota-common.h
+          rm -rf out/requal-cloud
+      - name: Install dependencies, link CLI packages and start user systemd manager
+        env:
+          LINK_PACKAGES: ${{ steps.cli.outputs.link_packages }}
+        run: |
+          set -euo pipefail
+          bun install --frozen-lockfile
+          (cd out/requal-cli && bun install --frozen-lockfile)
+          if [ "$LINK_PACKAGES" = "true" ]; then
+            for p in toolchain runtime wire; do
+              rm -rf "out/requal-cli/node_modules/@sproutboat/$p"
+              ln -s "$PWD/out/requal-packages/packages/$p" "out/requal-cli/node_modules/@sproutboat/$p"
+            done
+          fi
+          sudo loginctl enable-linger "$USER" || true
+          sudo systemctl start "user@$(id -u).service" || true
+          for _ in $(seq 1 30); do [ -S "/run/user/$(id -u)/bus" ] && break; sleep 0.5; done
+          echo "XDG_RUNTIME_DIR=/run/user/$(id -u)" >> "$GITHUB_ENV"
+          echo "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus" >> "$GITHUB_ENV"
+          sudo ln -sf "$(command -v bun)" /usr/local/bin/bun
+      - name: Build hardened generation locally (log kept private)
+        env:
+          SPROUTD_PROVIDER: hardened
+        run: bun build/requal-hosted.ts build
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          pattern: requal-artifact-shard-*
+          merge-multiple: true
+          path: out/requal-hosted/downloads
+      - name: Fetch production density base payload
+        env:
+          REQUAL_BASE_URL: ${{ inputs.density_base_payload_url }}
+          REQUAL_BASE_TOKEN: ${{ steps.cloud-token.outputs.token }}
+        run: |
+          set -euo pipefail
+          bun build/requal-hosted.ts fetch-base "$REQUAL_BASE_URL" out/requal-hosted/base-payload.tgz
+      - name: Run same-runner A/B/A/B density gate
+        env:
+          REQUAL_DENSITY_BASE_PAYLOAD: out/requal-hosted/base-payload.tgz
+        run: bun build/requal-hosted.ts density
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: requal-artifact-density
+          path: out/requal-hosted/export/result-density.json
+          if-no-files-found: ignore
+          retention-days: 7
+      - name: Drop hardened build and private base payload
+        if: always()
+        run: rm -rf out/requal-hosted/base-payload.tgz out/requal-auto/density out/requal out/requal-hosted-private out/requal-cloud || true
+
+  gate:
+    name: "Gate and report (hosted)"
+    needs: [plan, shards, density]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: 1.4.5
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        continue-on-error: true
+        with:
+          pattern: requal-artifact-*
+          merge-multiple: true
+          path: out/requal-hosted/downloads
+      - name: Reconcile gates and write green/red report
+        run: bun build/requal-hosted.ts gate
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: requal-report
+          path: |
+            out/requal-report.json
+            out/requal-report.md
+            out/requal-timings.json
+            out/requal.status
+            out/requal-plan.txt
+          if-no-files-found: ignore
+          retention-days: 14

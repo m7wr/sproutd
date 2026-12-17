@@ -1,10 +1,10 @@
 {
-  "note": "Generation 95408437: Porffor alpha 28 adoption with the audit drop of P13 and P16 (upstream 728a70c, packages #377 / CLI #348 / sproutd audit, 2026-12-17); history in inputs/PROVENANCE.md. Hardened native-host is the archive pin; the public open build was reproduced locally with SPROUTD_PROVIDER=open.",
+  "note": "Generation 95408437: Porffor alpha 28 adoption with the audit drop of P13 and P16 (upstream 728a70c, packages #377 / CLI #348 / sproutd audit, 2026-12-17); history in inputs/PROVENANCE.md. Hardened native-host is the public tree plus the pinned Cloud overlay headers (7c31eef5, reproduced locally with SPROUTD_PROVIDER=hardened and by the Cloud pin double build); the open pin is the public open build with SPROUTD_PROVIDER=open.",
   "generation": {
     "abi": "95408437be09598b7ccb922fb686b156374848f9668fe43b5b309179a72989e2",
     "module-a.so": "5ae611f2f4e577a37402a126cec3cdd793bcf47532a3ea14bcb9fc6cdecc2bf0",
     "libsprout-native.so": "5d480231aed317c0ee44ed205894270c069abc7d367c6a20dcef450d4ecc4455",
-    "native-host": "8c6da6e8dde317fc92a1bd182f074099e385e6cbbd4e6ee3124829cf2408fc25"
+    "native-host": "7c31eef5925d4b82b372b3811d4a1320d58e1eef8646c32ce38d22254e58ba3a"
   },
   "native-host-open": "112f63879e57c6d6501302e3684983637b7e532556d93889e28d216c9c97c6fa"
 }
