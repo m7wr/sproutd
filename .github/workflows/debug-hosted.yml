@@ -40,8 +40,10 @@ jobs:
           printf 'runtime %s\nstate apps\nport 0\ncgroup off\nadmin admin.sock\n' "$D" > "$D/off.conf"
           for mode in off on; do
             echo "=== mode $mode"
-            timeout 8 systemd-run --user --scope --quiet --unit="probe-$mode" -p Delegate=yes -p MemoryMax=512M -p MemorySwapMax=0 "$PWD/gen/native-host/native-host" serve "$D/$mode.conf" > "/tmp/$mode.out" 2> "/tmp/$mode.err"
+            set +e
+            timeout 6 systemd-run --user --scope --quiet --unit="probe-$mode" -p Delegate=yes -p MemoryMax=512M -p MemorySwapMax=0 "$PWD/gen/native-host/native-host" serve "$D/$mode.conf" > "/tmp/$mode.out" 2> "/tmp/$mode.err"
             echo "rc=$?"
+            set -e
             echo "--- stdout"; cat "/tmp/$mode.out"
             echo "--- stderr"; cat "/tmp/$mode.err"
           done
