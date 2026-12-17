@@ -82,13 +82,13 @@ export function appOwnsGlobal(meta: DynamicMeta, commonCount: number, name: stri
       .map(([unit]) => unit),
     meta.appUnit,
   ];
-  return units.some((unit) => name.includes(`_23m${unit}`) || name.endsWith(`_${unit}`) || name.includes(`_${unit}_`));
+  return units.some((unit) => name.includes(`_m${unit}`) || name.endsWith(`_${unit}`) || name.includes(`_${unit}_`));
 }
 
 /** The shared units (`.c` files other than the entry, the app's own and `app-module.c`) of the frozen runtime's template app. */
 export function commonUnitNames(frozenCDir: string): string[] {
   return readdirSync(frozenCDir)
-    .filter((name) => name.endsWith(".c") && name !== "porf__main.c" && name !== "app-module.c" && !isAppUnitFile(name))
+    .filter((name) => name.endsWith(".c") && name !== "porf_main.c" && name !== "app-module.c" && !isAppUnitFile(name))
     .sort();
 }
 
@@ -98,11 +98,11 @@ export function commonIdentity(root: string, meta: DynamicMeta, frozenCDir: stri
   const image = readFileSync(join(root, "metadata.json.bin"));
   const count = meta.fnBase[meta.appUnit] ?? 0;
   const nameEnd = commonNameEnd(image, meta, count);
-  const main = readFileSync(join(cDir, "porf__main.c"), "utf8");
+  const main = readFileSync(join(cDir, "porf_main.c"), "utf8");
   const app = readFileSync(appUnitFile(cDir), "utf8");
-  const init = /^(?:PORF_ONCE )?(?:PORF_CC )?void (p_\w+__23mod_\w+)\(void\) \{/m.exec(app)?.[1];
+  const init = /^(?:PORF_ONCE )?(?:PORF_CC )?void (p_\w+__mod_\w+)\(void\) \{/m.exec(app)?.[1];
   if (init === undefined) throw new Error("the app unit has no module initializer");
-  const start = main.indexOf("void p__main__23main(void) {");
+  const start = main.indexOf("void p_main__main(void) {");
   const end = main.indexOf(`\t${init}();`, start);
   if (start < 0 || end < 0) throw new Error("the entry has no main function that calls the app initializer");
   const commonBases: CommonIdentity["commonBases"] = {};

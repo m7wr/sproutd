@@ -1,9 +1,9 @@
 {
-  "note": "Generation 9ce9a348: queue delivery to a class export, from sproutboat/packages #365 (previous generation e29b8dc0, promoted 2026-12-09 from a02f76e); history in inputs/PROVENANCE.md.",
+  "note": "Generation 95408437: Porffor alpha 28 adoption with the audit drop of P13 and P16 (upstream 728a70c, packages #377 / CLI #348 / sproutd audit, 2026-12-17); history in inputs/PROVENANCE.md. Hardened native-host is the archive pin; the public open build was reproduced locally with SPROUTD_PROVIDER=open.",
   "generation": {
-    "abi": "9ce9a3482ec702722d7f6c0e9b0af7b4ba3e5a329ddcce137b8df8b633bef637",
-    "module-a.so": "03b65ac11e2c02fd3624ff821854a4453d99bfbc0bb144d82d84c9d202659688",
-    "libsprout-native.so": "ffdf4d8468aa8ac4345db89321a606b522fc27fa45adb5ca599790f72b21bc39",
+    "abi": "95408437be09598b7ccb922fb686b156374848f9668fe43b5b309179a72989e2",
+    "module-a.so": "5ae611f2f4e577a37402a126cec3cdd793bcf47532a3ea14bcb9fc6cdecc2bf0",
+    "libsprout-native.so": "5d480231aed317c0ee44ed205894270c069abc7d367c6a20dcef450d4ecc4455",
     "native-host": "8c6da6e8dde317fc92a1bd182f074099e385e6cbbd4e6ee3124829cf2408fc25"
   },
   "native-host-open": "112f63879e57c6d6501302e3684983637b7e532556d93889e28d216c9c97c6fa"

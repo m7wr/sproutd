@@ -32,8 +32,8 @@ class Headers {
   static _nameKind(s) {
     let kind = -1;
     Porffor.c`
-      if (s.type == 195) {
-        const u32 __p = (u32)s.val;
+      if (${s}.type == 195) {
+        const u32 __p = (u32)${s}.val;
         const size_t __n = (size_t)*(u32*)(MEM + __p);
         const unsigned char* __x = (const unsigned char*)(MEM + __p + 4);
         int __up = 0, __bad = __n == 0;
@@ -44,7 +44,7 @@ class Headers {
           else if ((__c >= '0' && __c <= '9') || (__c && __c < 128 && strchr("!#$%&'*+-.^_\x60|~", __c))) continue;
           else __bad = 1;
         }
-        kind = (f64)(__bad ? 0 : __up ? 2 : 1);
+        ${kind} = (f64)(__bad ? 0 : __up ? 2 : 1);
       }
     `;
     return kind;
@@ -63,8 +63,8 @@ class Headers {
   static _valueClean(s) {
     let clean = 0;
     Porffor.c`
-      if (s.type == 195) {
-        const u32 __p = (u32)s.val;
+      if (${s}.type == 195) {
+        const u32 __p = (u32)${s}.val;
         const size_t __n = (size_t)*(u32*)(MEM + __p);
         const unsigned char* __x = (const unsigned char*)(MEM + __p + 4);
         int __ok = 1;
@@ -73,7 +73,7 @@ class Headers {
           if (__f == 32 || __f == 9 || __f == 10 || __f == 13 || __l == 32 || __l == 9 || __l == 10 || __l == 13) __ok = 0;
         }
         for (size_t __i = 0; __i < __n && __ok; __i++) if (__x[__i] == 0 || __x[__i] == 10 || __x[__i] == 13) __ok = 0;
-        clean = (f64)__ok;
+        ${clean} = (f64)__ok;
       }
     `;
     return clean;

@@ -7,7 +7,7 @@
 // compiled against the composed worker prelude plus the anchors (build/a21/anchor.js and the
 // generated build/a21/anchor-generated.js by default); every common byte, symbol, signature and
 // static region must agree, or the run stops. The first variant's output becomes the runtime
-// (OUT/a, OUT/b): porf__main.c keeps the common tables, chains the dispatch switches to a
+// (OUT/a, OUT/b): porf_main.c keeps the common tables, chains the dispatch switches to a
 // registered app module, and gets the fork-template API (sprout_template_v1) and the worker
 // initialization that loads the app module named by SB_APP_MODULE. Each variant also gets an
 // app-module.c: its own functions, thunks, globals, GC roots and static ranges behind
@@ -42,6 +42,9 @@ const SPECS: any = positional.length > 2 ? JSON.parse(readFileSync(positional[2]
 if (SPECS !== null && SPECS.length !== COUNT) throw new Error(`specs ${SPECS.length} != count ${COUNT}`);
 // The zero-data region: common zero data from 4 MiB (P2), app zero data after it, the heap from here.
 const ZERO_END = 8388608;
+// Alpha 28 pins the app-independent trap record for tree-shaken function values after the 65,536
+// function-record slots; it travels with the common segments like the other shared ranges.
+const TRAP_RECORD = 1048576 + 65536 * 8;
 // Every compile against the generation (build/a21/base.ts A21_COMPILE_FLAGS): the stable entry path (P7).
 // The template's worker.js is the platform's prelude: the compiler refuses its intrinsics in any
 // non-entry module otherwise (packages patch 0026); never for a tenant's program.
@@ -153,7 +156,7 @@ s = replaceOnce(
     "    fs.writeFileSync(process.env.SB_DYNAMIC_META, JSON.stringify({appUnit, fnBase, dbase, zbase, fnrecBase, fnNameOff, imageEnd, staticEnd,\n" +
     "      pinnedGlobals: globalThis.__sbGlobalsUsed ?? [],\n" +
     "      funcs: linkFuncs.map(f => ({sym:fnSym(f), unit:unitOf(f), proto:protoLater(f), flags:fnFlags(f), length:f.jsLength ?? 0})),\n" +
-    "      globals: globals.map(g=>({name:sanitize(g.name), type:CT[g.type]}))}));\n" +
+    "      globals: globals.map(g=>({name:globalNames[g.name], type:CT[g.type]}))}));\n" +
     "  }\n",
 );
 writeText(render, s);
@@ -241,20 +244,20 @@ for (const off of meta[0].fnNameOff.slice(0, common_count)) {
 }
 if (!(2097152 < common_name_end && common_name_end < 4194304)) throw new Error(`common name end ${common_name_end} outside 2 MiB..4 MiB`);
 const isAppFile = (name: string) => name.startsWith("worker.js.") || name.startsWith("node_modules");
-const common_files = glob(join(OUT, "app-0/c"), /\.c$/).filter((n) => n !== "porf__main.c" && !isAppFile(n)).sort();
+const common_files = glob(join(OUT, "app-0/c"), /\.c$/).filter((n) => n !== "porf_main.c" && !isAppFile(n)).sort();
 const header = readText(join(OUT, "app-0/c/porf.h"));
 function app_global(m: any, name: string): boolean {
   // App-owned: a binding of the app unit (its module id in the name), a node_modules unit's, or the
   // entry's namespace record for them (P6 keeps them after the shared ones).
   const units = [...Object.keys(m.fnBase).filter((u) => m.fnBase[u] >= common_count && u !== m.appUnit), m.appUnit];
-  return units.some((u: string) => name.includes("_23m" + u) || name.endsWith("_" + u) || name.includes("_" + u + "_"));
+  return units.some((u: string) => name.includes("_m" + u) || name.endsWith("_" + u) || name.includes("_" + u + "_"));
 }
-const MOD_INIT = new RegExp("^(?:PORF_ONCE )?" + CC + "void (p_\\w+__23mod_\\w+)\\(void\\) \\{", "m");
+const MOD_INIT = new RegExp("^(?:PORF_ONCE )?" + CC + "void (p_\\w+__mod_\\w+)\\(void\\) \\{", "m");
 function common_identity(m: any, src: string) {
-  const main = readText(join(src, "c/porf__main.c"));
+  const main = readText(join(src, "c/porf_main.c"));
   const app = readText(join(src, "c", glob(join(src, "c"), /^worker\.js\..*\.c$/)[0]));
   const init = MOD_INIT.exec(app)![1];
-  const start = main.indexOf("void p__main__23main(void) {");
+  const start = main.indexOf("void p_main__main(void) {");
   const end = main.indexOf("\t" + init + "();", start);
   const image = readFileSync(join(src, "metadata.json.bin"));
   const imageSha = (lo: number, hi: number) => sha(image.subarray(lo - 16, hi - 16));
@@ -307,7 +310,7 @@ const abi = sha(pyJson(common_spec, null, true));
 writeText(join(OUT, "common-abi.json"), pyJson(common_spec, 2));
 // Reconstruct every sparse image before generating C. Empty function names must
 // never turn the name suffix into an invalid range or overwrite common data.
-const common_ranges = [[16, common_data_end], [1048576, 1048576 + common_count * 8], [2097152, common_name_end]];
+const common_ranges = [[16, common_data_end], [1048576, 1048576 + common_count * 8], [TRAP_RECORD, TRAP_RECORD + 8], [2097152, common_name_end]];
 for (let i = 0; i < meta.length; i++) {
   const m = meta[i];
   const image = readFileSync(join(OUT, `app-${i}/metadata.json.bin`));
@@ -399,10 +402,9 @@ typedef struct {
 } SproutAppV1;
 `;
 writeText(join(OUT, "sprout-app-abi.h"), abi_header);
-const main0 = readText(join(OUT, "app-0/c/porf__main.c"));
+const main0 = readText(join(OUT, "app-0/c/porf_main.c"));
 const app_globals = new Set<string>(meta[0].globals.filter((g: any) => app_global(meta[0], g.name)).map((g: any) => g.name));
 if (app_globals.size === 0) throw new Error("no app globals");
-const unit_const = (name: string) => (/^[0-9]/.test(name) ? "_" + name : name);
 function tail_initializer(line: string, count: number, dummy: string): string {
   // The elements [common_count, count) of a generated `... = { a, b, ... };` table line; never empty.
   const items = line.slice(line.indexOf("{") + 1, line.lastIndexOf("}")).split(",").map((e) => e.trim());
@@ -415,7 +417,7 @@ function tail_initializer(line: string, count: number, dummy: string): string {
 for (let i = 0; i < meta.length; i++) {
   const m = meta[i];
   const src = join(OUT, `app-${i}`);
-  const main = readText(join(src, "c/porf__main.c"));
+  const main = readText(join(src, "c/porf_main.c"));
   const names = new Set<string>(m.globals.filter((g: any) => app_global(m, g.name)).map((g: any) => g.name));
   const app_units = Object.keys(m.fnBase).filter((u) => m.fnBase[u] >= common_count);
   const parts: string[] = ['#include "sprout-app-abi.h"\nextern jsval porf_promise_settled(jsval,i32);\n'];
@@ -434,9 +436,7 @@ for (let i = 0; i < meta.length; i++) {
     parts.push(`static const ${typ} app_tail_${name.slice(5)}[] = ` + tail_initializer(line, m.funcs.length, "0") + ";\n");
   }
   for (const u of app_units) {
-    for (const kind of ["fnbase", "dbase", "zbase"]) {
-      parts.push(new RegExp("^const u32 porf_" + kind + "_" + escapeRe(unit_const(u)) + " = [^\\n]+", "m").exec(main)![0] + "\n");
-    }
+    parts.push(new RegExp("^const u32 porf_fnbase_" + escapeRe(u) + " = [^\\n]+", "m").exec(main)![0] + "\n");
   }
   for (const name of ["porf_gc_mark_global_roots", "porf_gc_mark_global_raw_roots"]) {
     const body = functionBlock(main, name).body;
@@ -530,7 +530,7 @@ const image0 = readFileSync(join(OUT, "app-0/metadata.json.bin"));
 const segments: string[] = [];
 const copies: string[] = [];
 let seg = 0;
-for (const [lo, hi] of [[16, common_data_end], [1048576, 1048576 + common_count * 8], [2097152, common_name_end]]) {
+for (const [lo, hi] of [[16, common_data_end], [1048576, 1048576 + common_count * 8], [TRAP_RECORD, TRAP_RECORD + 8], [2097152, common_name_end]]) {
   const blob = image0.subarray(lo - 16, hi - 16);
   segments.push(`static const unsigned char common_segment${seg}[] = "` + octal(blob) + '";\n');
   copies.push(`memcpy(MEM+${lo},common_segment${seg},${blob.length});`);
@@ -581,13 +581,13 @@ for (const [name, typ] of [["porf_fnflags", "u8"], ["porf_fnneeds_coro", "u8"], 
 }
 // Bounds are variable after app registration (porf_invoke, porf_call0..4, porf_call_dynamic).
 main = main.replaceAll(`idx >= ${meta[0].funcs.length}u`, "idx >= active_function_count");
-const body = functionBlock(main, "p__main__23main").body;
+const body = functionBlock(main, "p_main__main").body;
 const appinit0 = MOD_INIT.exec(readText(join(OUT, "app-0/c", glob(join(OUT, "app-0/c"), /^worker\.js\..*\.c$/)[0])))![1];
 const call = "\t" + appinit0 + "();";
-if (body.split(call).length !== 2) throw new Error("p__main__23main: the app initializer call moved");
+if (body.split(call).length !== 2) throw new Error("p_main__main: the app initializer call moved");
 const initBody = body.slice(body.indexOf("{") + 1, body.lastIndexOf("}"));
 const [common, tail] = initBody.split(call);
-main = editFunction(main, "p__main__23main", CCP + "void p__main__23main(void){" + common + "}\nstatic void finish_app_init(void){" + tail + "}");
+main = editFunction(main, "p_main__main", CCP + "void p_main__main(void){" + common + "}\nstatic void finish_app_init(void){" + tail + "}");
 // The fork template (host serve mode: sprout_template_v1 prepared once, then forked per app) and
 // the worker's initialization: load the app module named by SB_APP_MODULE, admit it on the ABI
 // hash, switch the tables to it, install its static ranges and run its initializer. The bridge
@@ -621,7 +621,7 @@ static void sb_worker_init(void) {
 ${reseed} volatile int anchor=0;porf_c_stack_top=(void*)&anchor;
  app->install();finish_app_init();
  porf_c_stack_top=NULL;
- if(__forkInitCount.val!=1)abort();
+ if(g___forkInitCount.val!=1)abort();
 }
 static int sb_prepare(void) {
  if(sb_template_ready)return -1;
@@ -631,8 +631,8 @@ static int sb_prepare(void) {
  // The merged tables: the common prefix now, the forked worker's app tail in sb_worker_init.
  memcpy(merged_thunks,initial_thunks,${common_count}u*sizeof(SproutThunk));memcpy(merged_fnflags,initial_porf_fnflags,${common_count}u);memcpy(merged_fnneeds_coro,initial_porf_fnneeds_coro,${common_count}u);memcpy(merged_fnlen,initial_porf_fnlen,${common_count}u*2);memcpy(merged_fnname,initial_porf_fnname,${common_count}u*4);
  porf_thk=merged_thunks;porf_fnflags=merged_fnflags;porf_fnneeds_coro=merged_fnneeds_coro;porf_fnlen=merged_fnlen;porf_fnname=merged_fnname;
- p__main__23main();
- if(sb_db_count || porf_promise_job_len || __forkInitCount.val!=0 || __forkHandler.type!=7)return -1;
+ p_main__main();
+ if(sb_db_count || porf_promise_job_len || g___forkInitCount.val!=0 || g___forkHandler.type!=7)return -1;
  // The warm-up (build/a21/prelude-dispatch.js __sbTemplateWarm): the prelude's inline caches and shapes filled before the fork.
  if(sb_warm_fn.type!=0){jsbits none[1]={0};(void)porf_call_dynamic(sb_warm_fn,JV_UNDEFINED,JV_UNDEFINED,0,none);}
  if(sb_warm_failed || porf_promise_job_len){fprintf(stderr,"template warm-up failed\\n");return -1;}
@@ -647,7 +647,7 @@ const SproutTemplateV1* sprout_template_v1(void){static const SproutTemplateV1 a
 main =
   '#include "sprout-app-abi.h"\n#include <dlfcn.h>\nstatic const SproutAppV1* active_app;\nstatic unsigned active_function_count=' + meta[0].funcs.length + ';\n#define SB_FN_CAP 65536\n// the tail of each table (index ' + common_count + ' on) starts on a page: the tail copy of a worker touches one page per table\n#define SB_PAD(sz) ((4096u-((' + common_count + 'u*(sz))&4095u))&4095u)\nstatic SproutThunk merged_thunks_s[SB_FN_CAP+512] __attribute__((aligned(4096)));\nstatic u8 merged_fnflags_s[SB_FN_CAP+4096] __attribute__((aligned(4096))),merged_fnneeds_coro_s[SB_FN_CAP+4096] __attribute__((aligned(4096)));\nstatic u16 merged_fnlen_s[SB_FN_CAP+2048] __attribute__((aligned(4096)));\nstatic u32 merged_fnname_s[SB_FN_CAP+1024] __attribute__((aligned(4096)));\nstatic SproutThunk* const merged_thunks=merged_thunks_s+SB_PAD(sizeof(SproutThunk))/sizeof(SproutThunk);\nstatic u8* const merged_fnflags=merged_fnflags_s+SB_PAD(1);\nstatic u8* const merged_fnneeds_coro=merged_fnneeds_coro_s+SB_PAD(1);\nstatic u16* const merged_fnlen=merged_fnlen_s+SB_PAD(2)/2;\nstatic u32* const merged_fnname=merged_fnname_s+SB_PAD(4)/4;\n' +
   main;
-writeText(join(runtime, "porf__main.c"), main);
+writeText(join(runtime, "porf_main.c"), main);
 copyFile(join(ROOT, "src/native-host-abi.h"), join(runtime, "native-host-abi.h"));
 writeText(join(runtime, "source.js.txt"), entry);
 // Arrays become pointers only in runtime/common compilation; app modules define none of the five

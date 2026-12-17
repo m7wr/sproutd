@@ -21,7 +21,7 @@ if (!(targetEnv in TARGETS)) throw new Error(`SPROUTD_TARGET=${targetEnv}: expec
 export const TARGET = targetEnv as keyof typeof TARGETS;
 export const TARGET_ARCH = TARGETS[TARGET];
 
-// The Porffor compiler is ONE tree: the patched alpha 26 that @sproutboat/toolchain ships (the upstream commit
+// The Porffor compiler is ONE tree: the patched alpha 28 that @sproutboat/toolchain ships (the upstream commit
 // with the toolchain's patch series applied, packages/toolchain/porffor-patches/; PATCHES.md there). Nothing is
 // patched here: the tarball is unpacked as it is. Its pin is read from the manifest the toolchain vendors beside it
 // (vendor/toolchain/vendor/porffor-patched.json, copied by the qualification run), so this file has no copy of the
@@ -45,7 +45,7 @@ export const PORFFOR_MANIFEST: PatchedManifest = new Proxy({} as PatchedManifest
 // without a sibling checkout; the sha256 check in archive() fails loudly if this commit no longer holds the bytes.
 // Also the commit the compile kit takes the runtime's wrap.ts and source.ts from, so both come from the tree the
 // generation was built with (build/kit.ts imports this pin; it does not keep one of its own).
-export const PORFFOR_PACKAGES_COMMIT = "ccadb535393c194a2444513e2ad6d3ba1bee4889";
+export const PORFFOR_PACKAGES_COMMIT = "0445b7fac1267d891d7bd86051ff10a95edc2715";
 export const PORFFOR = {
   get channel() { return loadManifest().upstream.channel; },
   /** The upstream commit the series is applied to. */
@@ -192,7 +192,7 @@ function extract(file: string, dest: string, rootInArchive: string) {
 }
 
 /**
- * The patched Porffor tree (the toolchain's alpha 26 with its series applied), extracted once into the cache. The
+ * The patched Porffor tree (the toolchain's alpha 28 with its series applied), extracted once into the cache. The
  * archive's top directory is `porffor`. Copy it before building: the base copies it into its own directory.
  */
 export async function porfforPatched(): Promise<string> {

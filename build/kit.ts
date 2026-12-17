@@ -84,7 +84,7 @@ export const DRIVER_FILES = [
 export const RUNTIME_PACKAGES_COMMIT = PORFFOR_PACKAGES_COMMIT;
 export const RUNTIME_WRAP = {
   path: "packages/runtime/src/wrap.ts",
-  sha256: "a23c0864d204c7a6c236985e9e869bc2101bc76f001dbf8ca789837eed3c7453",
+  sha256: "24e5ceed8b4eebe20baff62a1a8f4bb02ad027e31d69aa4d1ff37558b38f9bd4",
   url: `https://raw.githubusercontent.com/sproutboat/packages/${RUNTIME_PACKAGES_COMMIT}/packages/runtime/src/wrap.ts`,
   seeds: [
     ...(process.env.SPROUTD_RUNTIME_WRAP ? [process.env.SPROUTD_RUNTIME_WRAP] : []),
@@ -257,7 +257,7 @@ export function kitNotice(): string {
     "Third-party components in this kit",
     "----------------------------------------------------------------------------",
     "",
-    "Porffor — the patched alpha-26 tree in `generation/compiler/`, which compiles the app.",
+    "Porffor — the patched alpha-28 tree in `generation/compiler/`, which compiles the app.",
     "  Licence:   MIT",
     "  Copyright: Copyright (c) 2023-2025 Oliver Medhurst",
     "  Source:    https://github.com/CanadaHonk/porffor",

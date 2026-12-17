@@ -148,7 +148,7 @@ sproutd-kit-<version>/
   THIRD-PARTY.md     the long form of NOTICE: every component's copyright line, licence and pin
   generation/        what the compile reads of a built generation
     manifest.json
-    app-0/           the template app: its metadata, its C units (porf.h, porf__main.c,
+    app-0/           the template app: its metadata, its C units (porf.h, porf_main.c,
                      the shared units), its prelude and worker.js
     compiler/        the patched Porffor tree the app is compiled with, and its LICENSE
     native-host/manifest.json

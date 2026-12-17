@@ -60,8 +60,8 @@ static int quiet_due(void) { return dirty && quiet_for(500); }
 static void activity(void) { clock_gettime(CLOCK_MONOTONIC,&last_activity); }
 static int quiet_due(void) { return quiet_for(SB_QUIET_IDLE_MS); }
 #endif
-// The generated entry points (porf__main.c of the app module, the prelude unit of the shared runtime).
-extern void p__main__23main(void);
+// The generated entry points (porf_main.c of the app module, the prelude unit of the shared runtime).
+extern void p_main__main(void);
 extern void sb_data_init(void);
 extern jsval sb_dispatch_fn, sb_fire_timer_fn, sb_drain_fn;
 extern int sb_async_enable(void);
@@ -453,7 +453,7 @@ extern void (*sb_host_note_hook)(const char*, size_t);
 static void host_note(const char* text,size_t length) { if(host.note)host.note(host.context,(SproutBytes){text,length}); }
 // The runtime is initialized once, in the fork template: the host's serve mode prepares module-a.so
 // through sprout_template_v1 before it forks workers. The shared template of
-// build/a21/prepare-dynamic-template.ts defines sprout_template_v1 in porf__main.c (module-a.so,
+// build/a21/prepare-dynamic-template.ts defines sprout_template_v1 in porf_main.c (module-a.so,
 // found first by the host's dlsym), marks sb_template_ready and sets sb_worker_init_hook, which
 // loads the app module named by SB_APP_MODULE in the worker. Without a shared template (the flat
 // M2 layout) the weak definition below prepares the runtime with the app compiled in.
@@ -464,7 +464,7 @@ static int sb_flat_prepare(void) {
   static char* argv[]={(char*)"/sproutd/native-host",(char*)"/sproutd/app.js",NULL};
   porf_init(2,argv);sb_data_init();
   volatile int anchor=0;porf_c_stack_top=(void*)&anchor;
-  p__main__23main();
+  p_main__main();
   porf_c_stack_top=NULL;
   if(porf_promise_job_len)return -1;
   sb_template_ready=1;return 0;

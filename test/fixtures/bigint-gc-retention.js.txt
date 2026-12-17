@@ -6,8 +6,8 @@ function heapRange() {
   let base = 0;
   let top = 0;
   Porffor.c`
-    base = (f64)porf_heap_base;
-    top = (f64)porf_heap_top;
+    ${base} = (f64)porf_heap_base;
+    ${top} = (f64)porf_heap_top;
   `;
   return [base, top];
 }
@@ -15,7 +15,7 @@ function liveAfterCollect() {
   let live = 0;
   Porffor.c`
     porf_gc_collect(0);
-    live = (f64)porf_gc_live_bytes;
+    ${live} = (f64)porf_gc_live_bytes;
   `;
   return live;
 }

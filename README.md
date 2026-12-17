@@ -298,7 +298,7 @@ bun build/build.ts out/gen
 
 This builds the daemon (`native-host`) and the shared runtime into
 `out/gen/generation/native-host/` from pinned inputs: Zig, BearSSL, SQLite and the patched
-Porffor alpha 26 tree. It checks the result against known hashes.
+Porffor alpha 28 tree. It checks the result against known hashes.
 
 The build needs the patched Porffor tarball, which comes from the public
 `sproutboat/packages` repo. Exact steps are in [CONTRIBUTING.md](CONTRIBUTING.md).

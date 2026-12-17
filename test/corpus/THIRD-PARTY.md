@@ -100,7 +100,7 @@ two MIT components whose notices are in the root `NOTICE` and root
 
 - **web-streams-polyfill 4.3.0**, MIT, © Mattias Buelens and © Diwank Singh
   Tomer, <https://github.com/MattiasBuelens/web-streams-polyfill>.
-- **Porffor (patched alpha-26 runtime)**, MIT, © 2023–2025 Oliver Medhurst,
+- **Porffor (patched alpha-28 runtime)**, MIT, © 2023–2025 Oliver Medhurst,
   <https://github.com/CanadaHonk/porffor>.
 
 ## Compatibility notes

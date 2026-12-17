@@ -27,16 +27,16 @@ test("the vendored uWebSockets patches are the ones the toolchain's sources.json
   for (const patch of sources.uWebSockets.patches) expect(sha(readFileSync(join(dir, patch.file), "utf8"))).toBe(patch.sha256);
 });
 
-test("the patched Porffor pin is the alpha 26 manifest the toolchain vendors", () => {
-  expect(PORFFOR.channel).toBe("alpha-26");
-  expect(PORFFOR.commit).toBe("8037e56d2b5cdb42cc57625a32766e49b63ce90b");
+test("the patched Porffor pin is the alpha 28 manifest the toolchain vendors", () => {
+  expect(PORFFOR.channel).toBe("alpha-28");
+  expect(PORFFOR.commit).toBe("728a70c372c220cd3ec22f6e274879825e5198c5");
   expect(PORFFOR.sha256).toBe(PORFFOR_MANIFEST.tarball.sha256);
   expect(PORFFOR.seriesSha256).toMatch(/^[0-9a-f]{64}$/);
 });
 
 test("the patched Porffor tarball downloads from the public packages repo at a pinned commit", () => {
   expect(PORFFOR.url).toBe(
-    "https://raw.githubusercontent.com/sproutboat/packages/ccadb535393c194a2444513e2ad6d3ba1bee4889/packages/toolchain/vendor/porffor-patched.tar.gz",
+    "https://raw.githubusercontent.com/sproutboat/packages/0445b7fac1267d891d7bd86051ff10a95edc2715/packages/toolchain/vendor/porffor-patched.tar.gz",
   );
 });
 

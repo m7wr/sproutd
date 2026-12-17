@@ -165,8 +165,8 @@ describe("a scan", () => {
     write(join(frozen, "app-0/app.js"), "");
     write(join(frozen, "app-0/worker.js"), 'if (new URL(request.url).pathname === "/runtime-init") {}\n');
     write(join(frozen, "app-0/c/porf.h"), "");
-    write(join(frozen, "app-0/c/porf__main.c"), "void p__main__23main(void) {\n\tp_a__23mod_b();\n}\n");
-    write(join(frozen, "app-0/c/worker.js.0.c"), "void p_a__23mod_b(void) {\n}\n");
+    write(join(frozen, "app-0/c/porf_main.c"), "void p_main__main(void) {\n\tp_a__mod_b();\n}\n");
+    write(join(frozen, "app-0/c/worker.js.0.c"), "void p_a__mod_b(void) {\n}\n");
     const bun = join(dir, "fake-bun");
     write(bun, "#!/bin/sh\n/usr/bin/env\nexit 3\n");
     chmodSync(bun, 0o755);

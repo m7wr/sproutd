@@ -44,24 +44,24 @@ let __sbTimerSeq = 0;
 // oxlint-disable-next-line no-unused-vars -- read inside the RawC block, not by JS.
 function __sbTimerStartNative(id, ms, repeatMs) {
   // oxlint-disable-next-line no-unused-expressions -- inline C.
-  Porffor.c`sb_timer_start((u32)SB_NUM(id), (i32)SB_NUM(ms), (i32)SB_NUM(repeatMs));`;
+  Porffor.c`sb_timer_start((u32)SB_NUM(${id}), (i32)SB_NUM(${ms}), (i32)SB_NUM(${repeatMs}));`;
 }
 // The request (toolchain per-request cpu) a timer was armed in, restored while its callback runs.
 function __sbCpuCurrentNative() {
   let id = 0;
   // oxlint-disable-next-line no-unused-expressions -- inline C.
-  Porffor.c`id = (f64)porf_cpu_current();`;
+  Porffor.c`${id} = (f64)porf_cpu_current();`;
   return id;
 }
 // oxlint-disable-next-line no-unused-vars -- read inside the RawC block, not by JS.
 function __sbCpuSwitchNative(id) {
   // oxlint-disable-next-line no-unused-expressions -- inline C.
-  Porffor.c`porf_cpu_switch((u32)SB_NUM(id));`;
+  Porffor.c`porf_cpu_switch((u32)SB_NUM(${id}));`;
 }
 // oxlint-disable-next-line no-unused-vars -- read inside the RawC block, not by JS.
 function __sbTimerClearNative(id) {
   // oxlint-disable-next-line no-unused-expressions -- inline C.
-  Porffor.c`sb_timer_clear((u32)SB_NUM(id));`;
+  Porffor.c`sb_timer_clear((u32)SB_NUM(${id}));`;
 }
 function __sbTimerArm(callback, delay, args, repeat) {
   if (typeof callback !== "function") throw new TypeError('The "callback" argument must be of type function');
@@ -135,7 +135,7 @@ function __sbMonotonicMs() {
   Porffor.c`
     struct timespec __sb_ts;
     clock_gettime(CLOCK_MONOTONIC, &__sb_ts);
-    ms = (f64)__sb_ts.tv_sec * 1000.0 + (f64)__sb_ts.tv_nsec / 1000000.0;
+    ${ms} = (f64)__sb_ts.tv_sec * 1000.0 + (f64)__sb_ts.tv_nsec / 1000000.0;
   `;
   return ms;
 }

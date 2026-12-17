@@ -44,10 +44,11 @@ source bundle ever ships those trees already patched, each changed file must
 gain a short "changed by Sproutboat" comment first.
 
 Porffor
-  Revision:  tag alpha-26, commit 8037e56d2b5cdb42cc57625a32766e49b63ce90b
-             (npm 0.0.0-alpha.26), with the 30-patch Sproutboat series from
+  Revision:  tag alpha-28, commit 728a70c372c220cd3ec22f6e274879825e5198c5
+             (npm 0.0.0-alpha.28), with the 25-patch Sproutboat series (plus
+             the generated precompiled builtins table) from
              sproutboat-packages/packages/toolchain/porffor-patches applied
-             (series sha256 bbf3439e..., patched tarball sha256 475b9829...)
+             (series sha256 2ac80cc9..., patched tarball sha256 10abea01...)
   Licence:   MIT
   Copyright: Copyright (c) 2023-2025 Oliver Medhurst
   Source:    https://github.com/CanadaHonk/porffor
@@ -56,8 +57,8 @@ Porffor
   module links. The compiler itself is a build tool and is not linked into
   the output. The vendored standalone-server shim and web classes are
   derived from Porffor-generated code and are covered by this licence.
-  Modified: yes. The 30-patch Sproutboat series above is applied to the
-  upstream alpha-26 tree before it is compiled; the series lives in
+  Modified: yes. The Sproutboat series above is applied to the upstream
+  alpha-28 tree before it is compiled; the series lives in
   sproutboat-packages/packages/toolchain/porffor-patches, and the patched
   tarball's sha256 is pinned in vendor/toolchain/vendor/porffor-patched.json.
 

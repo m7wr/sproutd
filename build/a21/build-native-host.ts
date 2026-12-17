@@ -51,7 +51,7 @@ const byName=(a:string,b:string)=>a<b?-1:a>b?1:0;
 const list=(directory:string):string[]=>readdirSync(directory,{withFileTypes:true}).sort((x,y)=>byName(x.name,y.name)).flatMap(e=>e.isDirectory()?list(join(directory,e.name)):e.name.endsWith(".c")?[join(directory,e.name)]:[]);
 const files=readdirSync(join(root,"a")).sort(byName).filter(f=>f.endsWith(".c"));
 if(hash(join(root,"a/porf.h"))!==hash(join(root,"b/porf.h")))throw new Error("App runtime headers differ");
-const common=files.filter(f=>f!=="porf__main.c" && hash(join(root,"a",f))===hash(join(root,"b",f)));
+const common=files.filter(f=>f!=="porf_main.c" && hash(join(root,"a",f))===hash(join(root,"b",f)));
 const privateUnits=files.filter(f=>!common.includes(f));
 const pending:Promise<string>[]=[];
 for(const f of common)pending.push(compile(join(root,"a",f),f));

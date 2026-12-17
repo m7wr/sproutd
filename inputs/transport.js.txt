@@ -5947,27 +5947,27 @@ function __sbR2PutRaw(path, bucket, key, body, httpJson, customJson) {
   // oxlint-disable-next-line no-unused-expressions -- Porffor.c`...` is inline C the compiler consumes, not a JS expression.
   Porffor.c`
     const char* __p; size_t __pl; char* __po = 0;
-    porf_native_fetch_read_value(path, &__p, &__pl, &__po);
+    porf_native_fetch_read_value(${path}, &__p, &__pl, &__po);
     char* __path = (char*)malloc(__pl + 1); memcpy(__path, __p, __pl); __path[__pl] = 0;
     if (__po) free(__po);
 
     const char* __bk; size_t __bkl; char* __bko = 0;
-    porf_native_fetch_read_value(bucket, &__bk, &__bkl, &__bko);
+    porf_native_fetch_read_value(${bucket}, &__bk, &__bkl, &__bko);
     char* __bucket = (char*)malloc(__bkl + 1); memcpy(__bucket, __bk, __bkl); __bucket[__bkl] = 0;
     if (__bko) free(__bko);
 
     const char* __k; size_t __kl; char* __ko = 0;
-    porf_native_fetch_read_value(key, &__k, &__kl, &__ko);
+    porf_native_fetch_read_value(${key}, &__k, &__kl, &__ko);
     char* __key = (char*)malloc(__kl + 1); memcpy(__key, __k, __kl); __key[__kl] = 0;
     if (__ko) free(__ko);
 
     const char* __h; size_t __hl; char* __ho = 0;
-    porf_native_fetch_read_value(httpJson, &__h, &__hl, &__ho);
+    porf_native_fetch_read_value(${httpJson}, &__h, &__hl, &__ho);
     char* __http = (char*)malloc(__hl + 1); memcpy(__http, __h, __hl); __http[__hl] = 0;
     if (__ho) free(__ho);
 
     const char* __c; size_t __cl; char* __co = 0;
-    porf_native_fetch_read_value(customJson, &__c, &__cl, &__co);
+    porf_native_fetch_read_value(${customJson}, &__c, &__cl, &__co);
     char* __custom = (char*)malloc(__cl + 1); memcpy(__custom, __c, __cl); __custom[__cl] = 0;
     if (__co) free(__co);
 
@@ -5980,15 +5980,15 @@ function __sbR2PutRaw(path, bucket, key, body, httpJson, customJson) {
     // rather than "bytestring") isn't one, so it falls back to the normal
     // encoding path, which already handles that type correctly.
     const char* __b; size_t __bl; char* __bo = 0;
-    if (porf_native_fetch_read_raw_bytes(body, &__b, &__bl) != 0) {
-      porf_native_fetch_read_value(body, &__b, &__bl, &__bo);
+    if (porf_native_fetch_read_raw_bytes(${body}, &__b, &__bl) != 0) {
+      porf_native_fetch_read_value(${body}, &__b, &__bl, &__bo);
     }
     char* __out = sb_r2_put_c(__path, __bucket, __key, __b, __bl, __http, __custom);
     if (__bo) free(__bo);
 
     free(__path); free(__bucket); free(__key); free(__http); free(__custom);
     if (__out) {
-      res = porf_box((f64)porf_native_fetch_alloc_bytestring(__out, strlen(__out)), 195);
+      ${res} = porf_box((f64)porf_native_fetch_alloc_bytestring(__out, strlen(__out)), 195);
       free(__out);
     }
   `;
@@ -6003,41 +6003,41 @@ function __sbR2MultipartPutRaw(path, bucket, key, uploadId, partNumberText, body
   // oxlint-disable-next-line no-unused-expressions -- Porffor.c`...` is inline C the compiler consumes, not a JS expression.
   Porffor.c`
     const char* __p; size_t __pl; char* __po = 0;
-    porf_native_fetch_read_value(path, &__p, &__pl, &__po);
+    porf_native_fetch_read_value(${path}, &__p, &__pl, &__po);
     char* __path = (char*)malloc(__pl + 1); memcpy(__path, __p, __pl); __path[__pl] = 0;
     if (__po) free(__po);
 
     const char* __bk; size_t __bkl; char* __bko = 0;
-    porf_native_fetch_read_value(bucket, &__bk, &__bkl, &__bko);
+    porf_native_fetch_read_value(${bucket}, &__bk, &__bkl, &__bko);
     char* __bucket = (char*)malloc(__bkl + 1); memcpy(__bucket, __bk, __bkl); __bucket[__bkl] = 0;
     if (__bko) free(__bko);
 
     const char* __k; size_t __kl; char* __ko = 0;
-    porf_native_fetch_read_value(key, &__k, &__kl, &__ko);
+    porf_native_fetch_read_value(${key}, &__k, &__kl, &__ko);
     char* __key = (char*)malloc(__kl + 1); memcpy(__key, __k, __kl); __key[__kl] = 0;
     if (__ko) free(__ko);
 
     const char* __u; size_t __ul; char* __uo = 0;
-    porf_native_fetch_read_value(uploadId, &__u, &__ul, &__uo);
+    porf_native_fetch_read_value(${uploadId}, &__u, &__ul, &__uo);
     char* __upload = (char*)malloc(__ul + 1); memcpy(__upload, __u, __ul); __upload[__ul] = 0;
     if (__uo) free(__uo);
 
     const char* __pn; size_t __pnl; char* __pno = 0;
-    porf_native_fetch_read_value(partNumberText, &__pn, &__pnl, &__pno);
+    porf_native_fetch_read_value(${partNumberText}, &__pn, &__pnl, &__pno);
     char __partbuf[16];
     size_t __partlen = __pnl < sizeof(__partbuf) - 1 ? __pnl : sizeof(__partbuf) - 1;
     memcpy(__partbuf, __pn, __partlen); __partbuf[__partlen] = 0;
     if (__pno) free(__pno);
 
     const char* __b; size_t __bl; char* __bo = 0;
-    if (porf_native_fetch_read_raw_bytes(body, &__b, &__bl) != 0) {
-      porf_native_fetch_read_value(body, &__b, &__bl, &__bo);
+    if (porf_native_fetch_read_raw_bytes(${body}, &__b, &__bl) != 0) {
+      porf_native_fetch_read_value(${body}, &__b, &__bl, &__bo);
     }
     char* __out = sb_r2_part_put_c(__path, __bucket, __key, __upload, atoi(__partbuf), __b, __bl);
     if (__bo) free(__bo);
     free(__path); free(__bucket); free(__key); free(__upload);
     if (__out) {
-      res = porf_box((f64)porf_native_fetch_alloc_bytestring(__out, strlen(__out)), 195);
+      ${res} = porf_box((f64)porf_native_fetch_alloc_bytestring(__out, strlen(__out)), 195);
       free(__out);
     }
   `;
@@ -6050,25 +6050,25 @@ function __sbR2MultipartCompleteRaw(path, bucket, key, uploadId) {
   // oxlint-disable-next-line no-unused-expressions -- Porffor.c`...` is inline C the compiler consumes, not a JS expression.
   Porffor.c`
     const char* __p; size_t __pl; char* __po = 0;
-    porf_native_fetch_read_value(path, &__p, &__pl, &__po);
+    porf_native_fetch_read_value(${path}, &__p, &__pl, &__po);
     char* __path = (char*)malloc(__pl + 1); memcpy(__path, __p, __pl); __path[__pl] = 0;
     if (__po) free(__po);
     const char* __bk; size_t __bkl; char* __bko = 0;
-    porf_native_fetch_read_value(bucket, &__bk, &__bkl, &__bko);
+    porf_native_fetch_read_value(${bucket}, &__bk, &__bkl, &__bko);
     char* __bucket = (char*)malloc(__bkl + 1); memcpy(__bucket, __bk, __bkl); __bucket[__bkl] = 0;
     if (__bko) free(__bko);
     const char* __k; size_t __kl; char* __ko = 0;
-    porf_native_fetch_read_value(key, &__k, &__kl, &__ko);
+    porf_native_fetch_read_value(${key}, &__k, &__kl, &__ko);
     char* __key = (char*)malloc(__kl + 1); memcpy(__key, __k, __kl); __key[__kl] = 0;
     if (__ko) free(__ko);
     const char* __u; size_t __ul; char* __uo = 0;
-    porf_native_fetch_read_value(uploadId, &__u, &__ul, &__uo);
+    porf_native_fetch_read_value(${uploadId}, &__u, &__ul, &__uo);
     char* __upload = (char*)malloc(__ul + 1); memcpy(__upload, __u, __ul); __upload[__ul] = 0;
     if (__uo) free(__uo);
     char* __out = sb_r2_multipart_complete_c(__path, __bucket, __key, __upload);
     free(__path); free(__bucket); free(__key); free(__upload);
     if (__out) {
-      res = porf_box((f64)porf_native_fetch_alloc_bytestring(__out, strlen(__out)), 195);
+      ${res} = porf_box((f64)porf_native_fetch_alloc_bytestring(__out, strlen(__out)), 195);
       free(__out);
     }
   `;
@@ -6080,19 +6080,19 @@ function __sbR2MultipartDeleteRaw(path, bucket, key, uploadId) {
   // oxlint-disable-next-line no-unused-expressions -- Porffor.c`...` is inline C the compiler consumes, not a JS expression.
   Porffor.c`
     const char* __p; size_t __pl; char* __po = 0;
-    porf_native_fetch_read_value(path, &__p, &__pl, &__po);
+    porf_native_fetch_read_value(${path}, &__p, &__pl, &__po);
     char* __path = (char*)malloc(__pl + 1); memcpy(__path, __p, __pl); __path[__pl] = 0;
     if (__po) free(__po);
     const char* __bk; size_t __bkl; char* __bko = 0;
-    porf_native_fetch_read_value(bucket, &__bk, &__bkl, &__bko);
+    porf_native_fetch_read_value(${bucket}, &__bk, &__bkl, &__bko);
     char* __bucket = (char*)malloc(__bkl + 1); memcpy(__bucket, __bk, __bkl); __bucket[__bkl] = 0;
     if (__bko) free(__bko);
     const char* __k; size_t __kl; char* __ko = 0;
-    porf_native_fetch_read_value(key, &__k, &__kl, &__ko);
+    porf_native_fetch_read_value(${key}, &__k, &__kl, &__ko);
     char* __key = (char*)malloc(__kl + 1); memcpy(__key, __k, __kl); __key[__kl] = 0;
     if (__ko) free(__ko);
     const char* __u; size_t __ul; char* __uo = 0;
-    porf_native_fetch_read_value(uploadId, &__u, &__ul, &__uo);
+    porf_native_fetch_read_value(${uploadId}, &__u, &__ul, &__uo);
     char* __upload = (char*)malloc(__ul + 1); memcpy(__upload, __u, __ul); __upload[__ul] = 0;
     if (__uo) free(__uo);
     sb_r2_multipart_delete_parts_c(__path, __bucket, __key, __upload);
@@ -6107,29 +6107,29 @@ function __sbR2GetRaw(path, bucket, key, blobId) {
   // oxlint-disable-next-line no-unused-expressions -- Porffor.c`...` is inline C the compiler consumes, not a JS expression.
   Porffor.c`
     const char* __p; size_t __pl; char* __po = 0;
-    porf_native_fetch_read_value(path, &__p, &__pl, &__po);
+    porf_native_fetch_read_value(${path}, &__p, &__pl, &__po);
     char* __path = (char*)malloc(__pl + 1); memcpy(__path, __p, __pl); __path[__pl] = 0;
     if (__po) free(__po);
 
     const char* __bk; size_t __bkl; char* __bko = 0;
-    porf_native_fetch_read_value(bucket, &__bk, &__bkl, &__bko);
+    porf_native_fetch_read_value(${bucket}, &__bk, &__bkl, &__bko);
     char* __bucket = (char*)malloc(__bkl + 1); memcpy(__bucket, __bk, __bkl); __bucket[__bkl] = 0;
     if (__bko) free(__bko);
 
     const char* __k; size_t __kl; char* __ko = 0;
-    porf_native_fetch_read_value(key, &__k, &__kl, &__ko);
+    porf_native_fetch_read_value(${key}, &__k, &__kl, &__ko);
     char* __key = (char*)malloc(__kl + 1); memcpy(__key, __k, __kl); __key[__kl] = 0;
     if (__ko) free(__ko);
 
     const char* __g; size_t __gl; char* __go = 0;
-    porf_native_fetch_read_value(blobId, &__g, &__gl, &__go);
+    porf_native_fetch_read_value(${blobId}, &__g, &__gl, &__go);
     char* __generation = (char*)malloc(__gl + 1); memcpy(__generation, __g, __gl); __generation[__gl] = 0;
     if (__go) free(__go);
 
     int __found = 0;
     u32 __bs = sb_r2_get_c(__path, __bucket, __key, __generation, &__found);
     free(__path); free(__bucket); free(__key); free(__generation);
-    if (__found) res = porf_box((f64)__bs, 195);
+    if (__found) ${res} = porf_box((f64)__bs, 195);
   `;
   return res;
 }
@@ -6142,34 +6142,34 @@ function __sbR2ReadInto(path, bucket, key, blobId, offset, view) {
   // oxlint-disable-next-line no-unused-expressions -- Porffor.c`...` is inline C the compiler consumes, not a JS expression.
   Porffor.c`
     const char* __p; size_t __pl; char* __po = 0;
-    porf_native_fetch_read_value(path, &__p, &__pl, &__po);
+    porf_native_fetch_read_value(${path}, &__p, &__pl, &__po);
     char* __path = (char*)malloc(__pl + 1); memcpy(__path, __p, __pl); __path[__pl] = 0;
     if (__po) free(__po);
 
     const char* __bk; size_t __bkl; char* __bko = 0;
-    porf_native_fetch_read_value(bucket, &__bk, &__bkl, &__bko);
+    porf_native_fetch_read_value(${bucket}, &__bk, &__bkl, &__bko);
     char* __bucket = (char*)malloc(__bkl + 1); memcpy(__bucket, __bk, __bkl); __bucket[__bkl] = 0;
     if (__bko) free(__bko);
 
     const char* __k; size_t __kl; char* __ko = 0;
-    porf_native_fetch_read_value(key, &__k, &__kl, &__ko);
+    porf_native_fetch_read_value(${key}, &__k, &__kl, &__ko);
     char* __key = (char*)malloc(__kl + 1); memcpy(__key, __k, __kl); __key[__kl] = 0;
     if (__ko) free(__ko);
 
     const char* __g; size_t __gl; char* __go = 0;
-    porf_native_fetch_read_value(blobId, &__g, &__gl, &__go);
+    porf_native_fetch_read_value(${blobId}, &__g, &__gl, &__go);
     char* __generation = (char*)malloc(__gl + 1); memcpy(__generation, __g, __gl); __generation[__gl] = 0;
     if (__go) free(__go);
 
     long __n = -1;
-    if (view.type == 81 && offset.type == 1 && offset.val >= 0) {
-      const u32 __ta = (u32)view.val;
+    if (${view}.type == 81 && ${offset}.type == 1 && ${offset}.val >= 0) {
+      const u32 __ta = (u32)${view}.val;
       const int32_t __len = *(int32_t*)(MEM + __ta);
       const u32 __at = *(u32*)(MEM + __ta + 4) + 4;
-      if (__len >= 0) __n = sb_r2_read_into_c(__path, __bucket, __key, __generation, (size_t)offset.val, (char*)(MEM + __at), (size_t)__len);
+      if (__len >= 0) __n = sb_r2_read_into_c(__path, __bucket, __key, __generation, (size_t)${offset}.val, (char*)(MEM + __at), (size_t)__len);
     }
     free(__path); free(__bucket); free(__key); free(__generation);
-    got = (f64)__n;
+    ${got} = (f64)__n;
   `;
   return got;
 }
@@ -6183,20 +6183,20 @@ function __sbR2XferOp(op, a, b, n, view) {
   // oxlint-disable-next-line no-unused-expressions -- Porffor.c`...` is inline C the compiler consumes, not a JS expression.
   Porffor.c`
     const char* __o; size_t __ol; char* __oo = 0;
-    porf_native_fetch_read_value(op, &__o, &__ol, &__oo);
+    porf_native_fetch_read_value(${op}, &__o, &__ol, &__oo);
     char __op = __ol ? __o[0] : 0;
     if (__oo) free(__oo);
 
     const char* __a; size_t __al; char* __ao = 0;
-    porf_native_fetch_read_value(a, &__a, &__al, &__ao);
+    porf_native_fetch_read_value(${a}, &__a, &__al, &__ao);
     char* __as = (char*)malloc(__al + 1); memcpy(__as, __a, __al); __as[__al] = 0;
     if (__ao) free(__ao);
     const char* __b; size_t __bl; char* __bo = 0;
-    porf_native_fetch_read_value(b, &__b, &__bl, &__bo);
+    porf_native_fetch_read_value(${b}, &__b, &__bl, &__bo);
     char* __bs = (char*)malloc(__bl + 1); memcpy(__bs, __b, __bl); __bs[__bl] = 0;
     if (__bo) free(__bo);
 
-    const double __n = n.type == 1 ? n.val : 0;
+    const double __n = ${n}.type == 1 ? ${n}.val : 0;
     const int __handle = (int)strtol(__as, 0, 10);
     char __r[160]; __r[0] = 0;
     if (__op == 'u') {
@@ -6210,7 +6210,7 @@ function __sbR2XferOp(op, a, b, n, view) {
     } else if (__op == 'b') {
       const char* __d = 0; size_t __dl = 0;
       int __s = 500;
-      if (porf_native_fetch_read_raw_bytes(b, &__d, &__dl) == 0) __s = sb_xfer_upload_write(__handle, __d, __dl);
+      if (porf_native_fetch_read_raw_bytes(${b}, &__d, &__dl) == 0) __s = sb_xfer_upload_write(__handle, __d, __dl);
       snprintf(__r, sizeof(__r), "%d", __s);
     } else if (__op == 'f') snprintf(__r, sizeof(__r), "%d", sb_xfer_finish(__handle));
     else if (__op == 'x') sb_xfer_close((int)__n);
@@ -6221,8 +6221,8 @@ function __sbR2XferOp(op, a, b, n, view) {
     } else if (__op == 'r') {
       long __got = -1;
       sb_r2_transfer_ctx* __ctx = sb_xfer_get(__handle);
-      if (__ctx && view.type == 81) {
-        const u32 __ta = (u32)view.val;
+      if (__ctx && ${view}.type == 81) {
+        const u32 __ta = (u32)${view}.val;
         const int32_t __len = *(int32_t*)(MEM + __ta);
         const u32 __at = *(u32*)(MEM + __ta + 4) + 4;
         if (__len >= 0) __got = (long)sb_r2_transfer_download_read(__ctx, (size_t)__n, (char*)(MEM + __at), (size_t)__len);
@@ -6230,7 +6230,7 @@ function __sbR2XferOp(op, a, b, n, view) {
       snprintf(__r, sizeof(__r), "%ld", __got);
     } else if (__op == 'c') sb_xfer_download_close((int)__n);
     free(__as); free(__bs);
-    out = porf_box((f64)porf_native_fetch_alloc_bytestring(__r, strlen(__r)), 195);
+    ${out} = porf_box((f64)porf_native_fetch_alloc_bytestring(__r, strlen(__r)), 195);
   `;
   return out;
 }
@@ -6245,22 +6245,22 @@ function __sbR2DeleteRaw(path, bucket, key, blobId) {
   // oxlint-disable-next-line no-unused-expressions -- Porffor.c`...` is inline C the compiler consumes, not a JS expression.
   Porffor.c`
     const char* __p; size_t __pl; char* __po = 0;
-    porf_native_fetch_read_value(path, &__p, &__pl, &__po);
+    porf_native_fetch_read_value(${path}, &__p, &__pl, &__po);
     char* __path = (char*)malloc(__pl + 1); memcpy(__path, __p, __pl); __path[__pl] = 0;
     if (__po) free(__po);
 
     const char* __bk; size_t __bkl; char* __bko = 0;
-    porf_native_fetch_read_value(bucket, &__bk, &__bkl, &__bko);
+    porf_native_fetch_read_value(${bucket}, &__bk, &__bkl, &__bko);
     char* __bucket = (char*)malloc(__bkl + 1); memcpy(__bucket, __bk, __bkl); __bucket[__bkl] = 0;
     if (__bko) free(__bko);
 
     const char* __k; size_t __kl; char* __ko = 0;
-    porf_native_fetch_read_value(key, &__k, &__kl, &__ko);
+    porf_native_fetch_read_value(${key}, &__k, &__kl, &__ko);
     char* __key = (char*)malloc(__kl + 1); memcpy(__key, __k, __kl); __key[__kl] = 0;
     if (__ko) free(__ko);
 
     const char* __g; size_t __gl; char* __go = 0;
-    porf_native_fetch_read_value(blobId, &__g, &__gl, &__go);
+    porf_native_fetch_read_value(${blobId}, &__g, &__gl, &__go);
     char* __generation = (char*)malloc(__gl + 1); memcpy(__generation, __g, __gl); __generation[__gl] = 0;
     if (__go) free(__go);
 
@@ -6276,19 +6276,19 @@ function __sbSqlScriptRaw(path, sql) {
   // oxlint-disable-next-line no-unused-expressions -- Porffor.c`...` is inline C the compiler consumes, not a JS expression.
   Porffor.c`
     const char* __p; size_t __pl; char* __po = 0;
-    porf_native_fetch_read_value(path, &__p, &__pl, &__po);
+    porf_native_fetch_read_value(${path}, &__p, &__pl, &__po);
     char* __path = (char*)malloc(__pl + 1); memcpy(__path, __p, __pl); __path[__pl] = 0;
     if (__po) free(__po);
 
     const char* __s; size_t __sl; char* __so = 0;
-    porf_native_fetch_read_value(sql, &__s, &__sl, &__so);
+    porf_native_fetch_read_value(${sql}, &__s, &__sl, &__so);
     char* __sql = (char*)malloc(__sl + 1); memcpy(__sql, __s, __sl); __sql[__sl] = 0;
     if (__so) free(__so);
 
     char* __out = sb_sql_script(__path, __sql);
     free(__path); free(__sql);
     if (__out) {
-      res = porf_box((f64)porf_native_fetch_alloc_bytestring(__out, strlen(__out)), 195);
+      ${res} = porf_box((f64)porf_native_fetch_alloc_bytestring(__out, strlen(__out)), 195);
       free(__out);
     }
   `;
@@ -6302,12 +6302,12 @@ function __sbDirBytesRaw(dir) {
   // oxlint-disable-next-line no-unused-expressions -- Porffor.c`...` is inline C the compiler consumes, not a JS expression.
   Porffor.c`
     const char* __d; size_t __dl; char* __do = 0;
-    porf_native_fetch_read_value(dir, &__d, &__dl, &__do);
+    porf_native_fetch_read_value(${dir}, &__d, &__dl, &__do);
     char* __dir = (char*)malloc(__dl + 1); memcpy(__dir, __d, __dl); __dir[__dl] = 0;
     if (__do) free(__do);
     char __n[64]; sb_dir_files = 0; long long __b = sb_dir_bytes(__dir, 0); int __k = snprintf(__n, sizeof(__n), "%lld %ld", __b, sb_dir_files);
     free(__dir);
-    res = porf_box((f64)porf_native_fetch_alloc_bytestring(__n, (size_t)__k), 195);
+    ${res} = porf_box((f64)porf_native_fetch_alloc_bytestring(__n, (size_t)__k), 195);
   `;
   return res;
 }
@@ -6319,10 +6319,10 @@ function __sbDbCloseRaw(path) {
   // oxlint-disable-next-line no-unused-expressions -- Porffor.c`...` is inline C the compiler consumes, not a JS expression.
   Porffor.c`
     const char* __p; size_t __pl; char* __po = 0;
-    porf_native_fetch_read_value(path, &__p, &__pl, &__po);
+    porf_native_fetch_read_value(${path}, &__p, &__pl, &__po);
     char* __path = (char*)malloc(__pl + 1); memcpy(__path, __p, __pl); __path[__pl] = 0;
     if (__po) free(__po);
-    status = (f64)sb_db_close_path(__path);
+    ${status} = (f64)sb_db_close_path(__path);
     free(__path);
   `;
   return status;
@@ -6334,7 +6334,7 @@ function __sbDbStatsRaw() {
   // oxlint-disable-next-line no-unused-expressions -- Porffor.c`...` is inline C the compiler consumes, not a JS expression.
   Porffor.c`
     char __n[512]; int __k = sb_db_stats(__n, sizeof(__n));
-    res = porf_box((f64)porf_native_fetch_alloc_bytestring(__n, (size_t)__k), 195);
+    ${res} = porf_box((f64)porf_native_fetch_alloc_bytestring(__n, (size_t)__k), 195);
   `;
   return res;
 }
@@ -6344,7 +6344,7 @@ function __sbDbReleaseRaw() {
   let freed = 0;
   // oxlint-disable-next-line no-unused-expressions -- Porffor.c`...` is inline C the compiler consumes, not a JS expression.
   Porffor.c`
-    freed = (f64)sb_db_release_all();
+    ${freed} = (f64)sb_db_release_all();
   `;
   return freed;
 }
@@ -6356,10 +6356,10 @@ function __sbD1Captured_(path) {
   // oxlint-disable-next-line no-unused-expressions -- Porffor.c`...` is inline C the compiler consumes, not a JS expression.
   Porffor.c`
     const char* __p; size_t __pl; char* __po = 0;
-    porf_native_fetch_read_value(path, &__p, &__pl, &__po);
+    porf_native_fetch_read_value(${path}, &__p, &__pl, &__po);
     char* __path = (char*)malloc(__pl + 1); memcpy(__path, __p, __pl); __path[__pl] = 0;
     if (__po) free(__po);
-    status = (f64)sb_db_quota_freeze(__path, -1);
+    ${status} = (f64)sb_db_quota_freeze(__path, -1);
     free(__path);
   `;
   return status;
@@ -6372,16 +6372,16 @@ function __sbD1DbRaw(path, what) {
   // oxlint-disable-next-line no-unused-expressions -- Porffor.c`...` is inline C the compiler consumes, not a JS expression.
   Porffor.c`
     const char* __p; size_t __pl; char* __po = 0;
-    porf_native_fetch_read_value(path, &__p, &__pl, &__po);
+    porf_native_fetch_read_value(${path}, &__p, &__pl, &__po);
     char* __path = (char*)malloc(__pl + 1); memcpy(__path, __p, __pl); __path[__pl] = 0;
     if (__po) free(__po);
     const char* __w; size_t __wl; char* __wo = 0;
-    porf_native_fetch_read_value(what, &__w, &__wl, &__wo);
+    porf_native_fetch_read_value(${what}, &__w, &__wl, &__wo);
     int __r = __wl && __w[0] == 'p' ? sb_db_page_size(__path) : __wl && __w[0] == 'c' ? sb_db_quota_freeze(__path, -1) : sb_db_quota_freeze(__path, __wl && __w[0] == 'f');
     if (__wo) free(__wo);
     free(__path);
     char __n[16]; int __k = snprintf(__n, sizeof(__n), "%d", __r);
-    res = porf_box((f64)porf_native_fetch_alloc_bytestring(__n, (size_t)__k), 195);
+    ${res} = porf_box((f64)porf_native_fetch_alloc_bytestring(__n, (size_t)__k), 195);
   `;
   return res;
 }
@@ -6401,11 +6401,11 @@ function __sbGateRaw(what) {
   // oxlint-disable-next-line no-unused-expressions -- Porffor.c`...` is inline C the compiler consumes, not a JS expression.
   Porffor.c`
     const char* __w; size_t __wl; char* __wo = 0;
-    porf_native_fetch_read_value(what, &__w, &__wl, &__wo);
+    porf_native_fetch_read_value(${what}, &__w, &__wl, &__wo);
     char __wb[32]; size_t __wn = __wl < 31 ? __wl : 31; memcpy(__wb, __w, __wn); __wb[__wn] = 0;
     if (__wo) free(__wo);
     char __n[32]; int __k = snprintf(__n, sizeof(__n), "%llu", sb_gate_op(__wb));
-    res = porf_box((f64)porf_native_fetch_alloc_bytestring(__n, (size_t)__k), 195);
+    ${res} = porf_box((f64)porf_native_fetch_alloc_bytestring(__n, (size_t)__k), 195);
   `;
   return res;
 }
@@ -6419,11 +6419,11 @@ function __sbLtxRaw(what) {
   // oxlint-disable-next-line no-unused-expressions -- Porffor.c`...` is inline C the compiler consumes, not a JS expression.
   Porffor.c`
     const char* __w; size_t __wl; char* __wo = 0;
-    porf_native_fetch_read_value(what, &__w, &__wl, &__wo);
+    porf_native_fetch_read_value(${what}, &__w, &__wl, &__wo);
     int __r = sb_ltx_group(__wl ? __w[0] : 0);
     if (__wo) free(__wo);
     char __n[16]; int __k = snprintf(__n, sizeof(__n), "%d", __r);
-    res = porf_box((f64)porf_native_fetch_alloc_bytestring(__n, (size_t)__k), 195);
+    ${res} = porf_box((f64)porf_native_fetch_alloc_bytestring(__n, (size_t)__k), 195);
   `;
   return res;
 }
@@ -6436,19 +6436,19 @@ function __sbD1BackupRaw(src, dest) {
   // oxlint-disable-next-line no-unused-expressions -- Porffor.c`...` is inline C the compiler consumes, not a JS expression.
   Porffor.c`
     const char* __s; size_t __sl; char* __so = 0;
-    porf_native_fetch_read_value(src, &__s, &__sl, &__so);
+    porf_native_fetch_read_value(${src}, &__s, &__sl, &__so);
     char* __src = (char*)malloc(__sl + 1); memcpy(__src, __s, __sl); __src[__sl] = 0;
     if (__so) free(__so);
 
     const char* __d; size_t __dl; char* __do = 0;
-    porf_native_fetch_read_value(dest, &__d, &__dl, &__do);
+    porf_native_fetch_read_value(${dest}, &__d, &__dl, &__do);
     char* __dest = (char*)malloc(__dl + 1); memcpy(__dest, __d, __dl); __dest[__dl] = 0;
     if (__do) free(__do);
 
     char* __out = sb_sql_backup(__src, __dest);
     free(__src); free(__dest);
     if (__out) {
-      res = porf_box((f64)porf_native_fetch_alloc_bytestring(__out, strlen(__out)), 195);
+      ${res} = porf_box((f64)porf_native_fetch_alloc_bytestring(__out, strlen(__out)), 195);
       free(__out);
     }
   `;
@@ -6464,58 +6464,58 @@ function __sbHttpRaw(host, portStr, path, method, headersText, body, tlsFlag, as
   // oxlint-disable-next-line no-unused-expressions -- Porffor.c`...` is inline C the compiler consumes, not a JS expression.
   Porffor.c`
     const char* __h; size_t __hl; char* __ho = 0;
-    porf_native_fetch_read_value(host, &__h, &__hl, &__ho);
+    porf_native_fetch_read_value(${host}, &__h, &__hl, &__ho);
     char* __host = (char*)malloc(__hl + 1); memcpy(__host, __h, __hl); __host[__hl] = 0;
     if (__ho) free(__ho);
 
     const char* __pt; size_t __ptl; char* __pto = 0;
-    porf_native_fetch_read_value(portStr, &__pt, &__ptl, &__pto);
+    porf_native_fetch_read_value(${portStr}, &__pt, &__ptl, &__pto);
     char __portbuf[16]; size_t __ptk = __ptl < 15 ? __ptl : 15;
     memcpy(__portbuf, __pt, __ptk); __portbuf[__ptk] = 0;
     if (__pto) free(__pto);
 
     const char* __pa; size_t __pal; char* __pao = 0;
-    porf_native_fetch_read_value(path, &__pa, &__pal, &__pao);
+    porf_native_fetch_read_value(${path}, &__pa, &__pal, &__pao);
     char* __path = (char*)malloc(__pal + 1); memcpy(__path, __pa, __pal); __path[__pal] = 0;
     if (__pao) free(__pao);
 
     const char* __m; size_t __ml; char* __mo = 0;
-    porf_native_fetch_read_value(method, &__m, &__ml, &__mo);
+    porf_native_fetch_read_value(${method}, &__m, &__ml, &__mo);
     char* __method = (char*)malloc(__ml + 1); memcpy(__method, __m, __ml); __method[__ml] = 0;
     if (__mo) free(__mo);
 
     const char* __hd; size_t __hdl; char* __hdo = 0;
-    porf_native_fetch_read_value(headersText, &__hd, &__hdl, &__hdo);
+    porf_native_fetch_read_value(${headersText}, &__hd, &__hdl, &__hdo);
     char* __hdrs = (char*)malloc(__hdl + 1); memcpy(__hdrs, __hd, __hdl); __hdrs[__hdl] = 0;
     if (__hdo) free(__hdo);
 
     // tlsFlag is "0"/"1", plus "b" when the body is raw bytes (#233-style flag
     // for #232's request half): one char per byte, sent as-is, not UTF-8 encoded.
     const char* __t; size_t __tl; char* __to = 0;
-    porf_native_fetch_read_value(tlsFlag, &__t, &__tl, &__to);
+    porf_native_fetch_read_value(${tlsFlag}, &__t, &__tl, &__to);
     int __tls = (__tl > 0 && __t[0] == '1') ? 1 : 0;
     int __rawBody = (__tl > 1 && __t[1] == 'b') ? 1 : 0;
     if (__to) free(__to);
 
     const char* __b; size_t __bl; char* __bo = 0;
-    if (__rawBody && porf_native_fetch_read_raw_bytes(body, &__b, &__bl) == 0) {
+    if (__rawBody && porf_native_fetch_read_raw_bytes(${body}, &__b, &__bl) == 0) {
       // a bytestring is already one byte per char
-    } else if (__rawBody && body.type == 67) {
+    } else if (__rawBody && ${body}.type == 67) {
       // A UTF-16 string (type 67: u32 length, then u16 units) still holds one
       // byte per unit here; narrow each unit instead of UTF-8 encoding it.
-      const u32 __bp = (u32)body.val;
+      const u32 __bp = (u32)${body}.val;
       __bl = (size_t)*(u32*)(MEM + __bp);
       __bo = (char*)malloc(__bl + 1);
       const u16* __bs = (const u16*)(MEM + __bp + 4);
       for (size_t __i = 0; __i < __bl; __i++) __bo[__i] = (char)(__bs[__i] & 0xff);
       __b = __bo;
     } else {
-      porf_native_fetch_read_value(body, &__b, &__bl, &__bo);
+      porf_native_fetch_read_value(${body}, &__b, &__bl, &__bo);
     }
     char* __body = (char*)malloc(__bl + 1); memcpy(__body, __b, __bl); __body[__bl] = 0;
     if (__bo) free(__bo);
 
-    const u32 __async = asyncId.type == 1 && asyncId.val > 0 ? (u32)asyncId.val : 0;
+    const u32 __async = ${asyncId}.type == 1 && ${asyncId}.val > 0 ? (u32)${asyncId}.val : 0;
     if (__async) {
       void sb_async_submit(u32, int, int, char*, char*, char*, char*, char*, size_t);
       sb_async_submit(__async, atoi(__portbuf), __tls, __host, __path, __method, __hdrs, __body, __bl);
@@ -6523,7 +6523,7 @@ function __sbHttpRaw(host, portStr, path, method, headersText, body, tlsFlag, as
       char* __out = sb_http_request(__host, atoi(__portbuf), __path, __method, __hdrs, __body, __bl, __tls);
       free(__host); free(__path); free(__method); free(__hdrs); free(__body);
       if (__out) {
-        res = porf_box((f64)porf_native_fetch_alloc_bytestring(__out, strlen(__out)), 195);
+        ${res} = porf_box((f64)porf_native_fetch_alloc_bytestring(__out, strlen(__out)), 195);
         free(__out);
       }
     }
@@ -6538,8 +6538,8 @@ function __sbHttpAsyncResult(asyncId) {
   // oxlint-disable-next-line no-unused-expressions -- Porffor.c`...` is inline C the compiler consumes, not a JS expression.
   Porffor.c`
     const char* sb_async_reply(u32);
-    const char* __r = asyncId.type == 1 ? sb_async_reply((u32)asyncId.val) : 0;
-    if (__r) res = porf_box((f64)porf_native_fetch_alloc_bytestring(__r, strlen(__r)), 195);
+    const char* __r = ${asyncId}.type == 1 ? sb_async_reply((u32)${asyncId}.val) : 0;
+    if (__r) ${res} = porf_box((f64)porf_native_fetch_alloc_bytestring(__r, strlen(__r)), 195);
   `;
   return res;
 }
@@ -6555,7 +6555,7 @@ function __sbAsyncAtAnyDate() {
   // oxlint-disable-next-line no-unused-expressions -- Porffor.c`...` is inline C the compiler consumes, not a JS expression.
   Porffor.c`
     int sb_async_piped(void);
-    if (sb_async_piped()) res = porf_box(1, 2);
+    if (sb_async_piped()) ${res} = porf_box(1, 2);
   `;
   return res;
 }
@@ -6568,7 +6568,7 @@ function __sbHttpAsyncEnabled() {
   // oxlint-disable-next-line no-unused-expressions -- Porffor.c`...` is inline C the compiler consumes, not a JS expression.
   Porffor.c`
     int sb_async_enabled(void);
-    if (sb_async_enabled()) res = porf_box(1, 2);
+    if (sb_async_enabled()) ${res} = porf_box(1, 2);
   `;
   return res && (__sbAsyncAtAnyDate() || __sbCompatDate() >= "2026-11-16");
 }
@@ -6594,27 +6594,27 @@ function __sbSqlRaw(path, sql, paramsJson) {
   // oxlint-disable-next-line no-unused-expressions -- Porffor.c`...` is inline C the compiler consumes, not a JS expression.
   Porffor.c`
     const char* __p; size_t __pl; char* __po = 0;
-    porf_native_fetch_read_value(path, &__p, &__pl, &__po);
+    porf_native_fetch_read_value(${path}, &__p, &__pl, &__po);
     char* __path = (char*)malloc(__pl + 1); memcpy(__path, __p, __pl); __path[__pl] = 0;
     if (__po) free(__po);
 
     const char* __s; size_t __sl; char* __so = 0;
-    porf_native_fetch_read_value(sql, &__s, &__sl, &__so);
+    porf_native_fetch_read_value(${sql}, &__s, &__sl, &__so);
     char* __sql = (char*)malloc(__sl + 1); memcpy(__sql, __s, __sl); __sql[__sl] = 0;
     if (__so) free(__so);
 
     const char* __a; size_t __al; char* __ao = 0;
-    porf_native_fetch_read_value(paramsJson, &__a, &__al, &__ao);
+    porf_native_fetch_read_value(${paramsJson}, &__a, &__al, &__ao);
     char* __args = (char*)malloc(__al + 1); memcpy(__args, __a, __al); __args[__al] = 0;
     if (__ao) free(__ao);
 
     char* __out = sb_sql_run(__path, __sql, __args);
     free(__path); free(__sql); free(__args);
     if (__out) {
-      res = porf_box((f64)porf_native_fetch_alloc_bytestring(__out, strlen(__out)), 195);
+      ${res} = porf_box((f64)porf_native_fetch_alloc_bytestring(__out, strlen(__out)), 195);
       free(__out);
     } else {
-      res = porf_box((f64)porf_native_fetch_alloc_bytestring("{\"ok\":false,\"error\":\"no result\"}", 38), 195);
+      ${res} = porf_box((f64)porf_native_fetch_alloc_bytestring("{\"ok\":false,\"error\":\"no result\"}", 38), 195);
     }
   `;
   return res;
@@ -6628,17 +6628,17 @@ function __sbSqlRowsRaw(path, sql, paramsJson) {
   // oxlint-disable-next-line no-unused-expressions -- Porffor.c`...` is inline C the compiler consumes, not a JS expression.
   Porffor.c`
     const char* __p; size_t __pl; char* __po = 0;
-    porf_native_fetch_read_value(path, &__p, &__pl, &__po);
+    porf_native_fetch_read_value(${path}, &__p, &__pl, &__po);
     char* __path = (char*)malloc(__pl + 1); memcpy(__path, __p, __pl); __path[__pl] = 0;
     if (__po) free(__po);
 
     const char* __s; size_t __sl; char* __so = 0;
-    porf_native_fetch_read_value(sql, &__s, &__sl, &__so);
+    porf_native_fetch_read_value(${sql}, &__s, &__sl, &__so);
     char* __sql = (char*)malloc(__sl + 1); memcpy(__sql, __s, __sl); __sql[__sl] = 0;
     if (__so) free(__so);
 
     const char* __a; size_t __al; char* __ao = 0;
-    porf_native_fetch_read_value(paramsJson, &__a, &__al, &__ao);
+    porf_native_fetch_read_value(${paramsJson}, &__a, &__al, &__ao);
     char* __args = (char*)malloc(__al + 1); memcpy(__args, __a, __al); __args[__al] = 0;
     if (__ao) free(__ao);
 
@@ -6646,7 +6646,7 @@ function __sbSqlRowsRaw(path, sql, paramsJson) {
     char* __out = sb_sql_run_x(__path, __sql, __args, &__cells);
     free(__path); free(__sql); free(__args);
     const u32 __pair = porf_arr_new(5, 5);
-    res = porf_box((f64)__pair, 72);
+    ${res} = porf_box((f64)__pair, 72);
     const int __native = !__out && __cells.used == 1;
     if (!__out && !__native) __out = strdup("{\"ok\":false,\"error\":\"no result\"}");
     porf_arr_set(__pair, 0, porf_box((f64)porf_native_fetch_alloc_bytestring(__out ? __out : "", __out ? strlen(__out) : 0), 195));
@@ -8109,30 +8109,30 @@ function __sbAssetsOp(op, dir, name, offset, view) {
   // oxlint-disable-next-line no-unused-expressions -- Porffor.c`...` is inline C the compiler consumes, not a JS expression.
   Porffor.c`
     const char* __d; size_t __dl; char* __do = 0;
-    porf_native_fetch_read_value(dir, &__d, &__dl, &__do);
+    porf_native_fetch_read_value(${dir}, &__d, &__dl, &__do);
     char* __dir = (char*)malloc(__dl + 1); memcpy(__dir, __d, __dl); __dir[__dl] = 0;
     if (__do) free(__do);
 
     const char* __nm; size_t __nl; char* __no = 0;
-    porf_native_fetch_read_value(name, &__nm, &__nl, &__no);
+    porf_native_fetch_read_value(${name}, &__nm, &__nl, &__no);
     char* __name = (char*)malloc(__nl + 1); memcpy(__name, __nm, __nl); __name[__nl] = 0;
     if (__no) free(__no);
 
     long __n = -1;
-    const int __op = (int)op;
+    const int __op = (int)${op};
     char* __out = 0; size_t __cap = 0; int __ok = 1;
     if (__op == 1 || __op == 3) {
       __ok = 0;
-      if (view.type == 81 && *(int32_t*)(MEM + (u32)view.val) >= 0) {
-        const u32 __ta = (u32)view.val;
+      if (${view}.type == 81 && *(int32_t*)(MEM + (u32)${view}.val) >= 0) {
+        const u32 __ta = (u32)${view}.val;
         __cap = (size_t)*(int32_t*)(MEM + __ta);
         __out = (char*)(MEM + *(u32*)(MEM + __ta + 4) + 4);
         __ok = 1;
       }
     }
-    if (__ok && offset.type == 1 && offset.val >= 0) __n = sb_assets_op(__op, __dir, __name, (size_t)offset.val, __out, __cap);
+    if (__ok && ${offset}.type == 1 && ${offset}.val >= 0) __n = sb_assets_op(__op, __dir, __name, (size_t)${offset}.val, __out, __cap);
     free(__dir); free(__name);
-    got = (f64)__n;
+    ${got} = (f64)__n;
   `;
   return got;
 }
@@ -8224,10 +8224,10 @@ function __sbOwnerAcquireRaw(dir) {
   // oxlint-disable-next-line no-unused-expressions -- Porffor.c`...` is inline C the compiler consumes, not a JS expression.
   Porffor.c`
     const char* __p; size_t __pl; char* __po = 0;
-    porf_native_fetch_read_value(dir, &__p, &__pl, &__po);
+    porf_native_fetch_read_value(${dir}, &__p, &__pl, &__po);
     char* __dir = (char*)malloc(__pl + 1); memcpy(__dir, __p, __pl); __dir[__pl] = 0;
     if (__po) free(__po);
-    status = (f64)sb_owner_acquire_dir(__dir);
+    ${status} = (f64)sb_owner_acquire_dir(__dir);
     free(__dir);
   `;
   return status;

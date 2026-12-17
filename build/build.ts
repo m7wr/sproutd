@@ -1,14 +1,13 @@
-// One generation from pinned inputs:  bun build/build.ts [OUT] [--porffor=alpha-26] [--allow-new] [--host-only] [--write-pins]
+// One generation from pinned inputs:  bun build/build.ts [OUT] [--porffor=alpha-28] [--allow-new] [--host-only] [--write-pins]
 //   SPROUTD_PROVIDER=hardened|open: which sandbox provider the host compiles in. `hardened` is the way a production
 //     generation is built: it fails when src/sandbox-hardened.h is missing instead of quietly building open. Without
 //     the switch the tree decides (the header's presence), as before.
 //   SPROUTD_REQUIRE_CLOSED=1: a host-only proof fixture that is missing fails the build instead of being skipped.
-//   --porffor=alpha-26 (the default, and the only channel): Porffor alpha 26 with the toolchain's patch series
+//   --porffor=alpha-28 (the default, and the only channel): Porffor alpha 28 with the toolchain's patch series
 //     applied, on the alpha 21 line (build/a21/, src/a21/; the directories keep the a21 name). The compiler is the
 //     patched tarball @sproutboat/toolchain ships (build/deps.ts porfforPatched), unpacked as it is. Its expected
-//     digests are inputs/expected.json (promoted 2026-11-15, generation b147117c); a different generation builds
-//     only with --allow-new.
-//   Alpha 19, 21, 22 and 23 are not buildable from this tree: the toolchain keeps one alpha, so their pristine
+//     digests are inputs/expected.json; a different generation builds only with --allow-new.
+//   Alpha 19 and 21 to 27 are not buildable from this tree: the toolchain keeps one alpha, so their pristine
 //     archives, patch chains and the alpha 19 tree are gone. Rebuild an older generation from an older sproutd
 //     commit (the live generation is a deployed bundle, not a rebuild).
 //   --host-only: OUT exists and only src/ (the host, bridge or ABI header) changed: keep
@@ -37,7 +36,7 @@ const allowNew = process.argv.includes("--allow-new");
 const writePins = process.argv.includes("--write-pins");
 // The expected digests of each channel's generation (the archived Porffor upgrade notes, "Generations and channels"); null: none yet.
 // Per target (build/deps.ts TARGET): x86-64 is inputs/expected.json, aarch64 (SPROUTD_TARGET=aarch64-linux-gnu.2.31) its own file.
-const EXPECTED = { "alpha-26": TARGET_ARCH === "aarch64" ? "inputs/expected-aarch64.json" : "inputs/expected.json" } as const;
+const EXPECTED = { "alpha-28": TARGET_ARCH === "aarch64" ? "inputs/expected-aarch64.json" : "inputs/expected.json" } as const;
 type Channel = keyof typeof EXPECTED;
 const channelArg = (process.argv.find((a) => a.startsWith("--porffor=")) ?? `--porffor=${A21_LINE_CHANNEL}`).slice("--porffor=".length);
 if (!(channelArg in EXPECTED))

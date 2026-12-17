@@ -93,10 +93,6 @@ function unpacked(path: string): Buffer {
   return existsSync(path) ? readFileSync(path) : gunzipSync(readFileSync(`${path}.gz`));
 }
 
-function unitConst(name: string): string {
-  return /^[0-9]/.test(name) ? `_${name}` : name;
-}
-
 /** The elements [commonCount, count) of a generated `... = { a, b, ... };` table line; never empty. */
 function tailInitializer(line: string, commonCount: number, count: number, dummy: string): string {
   const items = line
@@ -197,7 +193,7 @@ typedef struct {
 `;
   const abiHeaderPath = join(outDir, "sprout-app-abi.h");
   writeFileSync(abiHeaderPath, abiHeader);
-  const main0 = readFileSync(join(outDir, "app-0/c/porf__main.c"), "utf8");
+  const main0 = readFileSync(join(outDir, "app-0/c/porf_main.c"), "utf8");
   check(
     first.globals.some((global) => appOwnsGlobal(first, commonCount, global.name)),
     "the first app has no globals of its own",
@@ -205,7 +201,7 @@ typedef struct {
   const base = invokeTables(main0);
   const thunkParameters = convention.thunkParameters;
   const initializerPattern = new RegExp(
-    `^(?:PORF_ONCE )?${convention.pattern}void (p_\\w+__23mod_\\w+)\\(void\\) \\{`,
+    `^(?:PORF_ONCE )?${convention.pattern}void (p_\\w+__mod_\\w+)\\(void\\) \\{`,
     "m",
   );
   const sourceAnchor = "static const u8 porf_data[]";
@@ -217,7 +213,7 @@ typedef struct {
       copyFileSync(abiHeaderPath, join(src, "c/sprout-app-abi.h"));
       return;
     }
-    const main = unpacked(join(src, "c/porf__main.c")).toString("utf8");
+    const main = unpacked(join(src, "c/porf_main.c")).toString("utf8");
     const names = new Set(
       meta.globals.filter((global) => appOwnsGlobal(meta, commonCount, global.name)).map((global) => global.name),
     );
@@ -247,11 +243,9 @@ typedef struct {
       );
     }
     for (const unit of appUnits) {
-      for (const kind of ["fnbase", "dbase", "zbase"]) {
-        const line = constants.words.get(`porf_${kind}_${unitConst(unit)}`);
-        check(line !== undefined, `no constant porf_${kind}_${unit}`);
-        parts.push(`${line}\n`);
-      }
+      const line = constants.words.get(`porf_fnbase_${unit}`);
+      check(line !== undefined, `no constant porf_fnbase_${unit}`);
+      parts.push(`${line}\n`);
     }
     const simpleNames = allSimpleNames(names);
     const owned = (line: string): boolean => (simpleNames ? mentionsAny(line, names) : mentionsAnyByRegex(line, names));

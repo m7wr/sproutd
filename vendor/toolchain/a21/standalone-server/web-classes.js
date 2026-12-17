@@ -32,8 +32,8 @@ class Headers {
   static _nameKind(s) {
     let kind = -1;
     Porffor.c`
-      if (s.type == 195) {
-        const u32 __p = (u32)s.val;
+      if (${s}.type == 195) {
+        const u32 __p = (u32)${s}.val;
         const size_t __n = (size_t)*(u32*)(MEM + __p);
         const unsigned char* __x = (const unsigned char*)(MEM + __p + 4);
         int __up = 0, __bad = __n == 0;
@@ -44,7 +44,7 @@ class Headers {
           else if ((__c >= '0' && __c <= '9') || (__c && __c < 128 && strchr("!#$%&'*+-.^_\x60|~", __c))) continue;
           else __bad = 1;
         }
-        kind = (f64)(__bad ? 0 : __up ? 2 : 1);
+        ${kind} = (f64)(__bad ? 0 : __up ? 2 : 1);
       }
     `;
     return kind;
@@ -63,8 +63,8 @@ class Headers {
   static _valueClean(s) {
     let clean = 0;
     Porffor.c`
-      if (s.type == 195) {
-        const u32 __p = (u32)s.val;
+      if (${s}.type == 195) {
+        const u32 __p = (u32)${s}.val;
         const size_t __n = (size_t)*(u32*)(MEM + __p);
         const unsigned char* __x = (const unsigned char*)(MEM + __p + 4);
         int __ok = 1;
@@ -73,7 +73,7 @@ class Headers {
           if (__f == 32 || __f == 9 || __f == 10 || __f == 13 || __l == 32 || __l == 9 || __l == 10 || __l == 13) __ok = 0;
         }
         for (size_t __i = 0; __i < __n && __ok; __i++) if (__x[__i] == 0 || __x[__i] == 10 || __x[__i] == 13) __ok = 0;
-        clean = (f64)__ok;
+        ${clean} = (f64)__ok;
       }
     `;
     return clean;
@@ -241,10 +241,10 @@ class TextEncoder {
     let bytes = null;
     let filled = 0;
     Porffor.c`
-      if (text.type == 195 || text.type == 67) {
-        const int __wide = text.type == 67;
-        const size_t __len = (size_t)*(u32*)(MEM + (u32)text.val);
-        const unsigned char* __s = (const unsigned char*)(MEM + (u32)text.val + 4);
+      if (${text}.type == 195 || ${text}.type == 67) {
+        const int __wide = ${text}.type == 67;
+        const size_t __len = (size_t)*(u32*)(MEM + (u32)${text}.val);
+        const unsigned char* __s = (const unsigned char*)(MEM + (u32)${text}.val + 4);
         unsigned char* __o = 0;
         
         size_t __k = 0;
@@ -273,18 +273,18 @@ class TextEncoder {
           }
           __k += 3;
         }
-        size = (f64)__k;
+        ${size} = (f64)__k;
       }
     `;
     if (size === 0) return new Uint8Array(0);
     if (size > 0) {
       bytes = new Uint8Array(size);
       Porffor.c`
-        if (bytes.type == 81 && *(int32_t*)(MEM + (u32)bytes.val) == (int32_t)size) {
-          const int __wide = text.type == 67;
-          const size_t __len = (size_t)*(u32*)(MEM + (u32)text.val);
-          const unsigned char* __s = (const unsigned char*)(MEM + (u32)text.val + 4);
-          unsigned char* __o = MEM + *(u32*)(MEM + (u32)bytes.val + 4) + 4;
+        if (${bytes}.type == 81 && *(int32_t*)(MEM + (u32)${bytes}.val) == (int32_t)${size}) {
+          const int __wide = ${text}.type == 67;
+          const size_t __len = (size_t)*(u32*)(MEM + (u32)${text}.val);
+          const unsigned char* __s = (const unsigned char*)(MEM + (u32)${text}.val + 4);
+          unsigned char* __o = MEM + *(u32*)(MEM + (u32)${bytes}.val + 4) + 4;
           
         size_t __k = 0;
         for (size_t __i = 0; __i < __len; __i++) {
@@ -312,7 +312,7 @@ class TextEncoder {
           }
           __k += 3;
         }
-          filled = (f64)1;
+          ${filled} = (f64)1;
         }
       `;
       if (filled === 1) return bytes;

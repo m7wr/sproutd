@@ -24,18 +24,18 @@ function probe() {
       // Only the f64 decoding is under test: skip values whose 32-bit halves alias the block.
       if (porf_gc_gran((u32)bits) == gran || porf_gc_gran((u32)(bits >> 32)) == gran) continue;
       porf_gc_cons_scan_range((const u64*)&outside[i], (const u64*)&outside[i] + 1);
-      if (porf_gc_bit(PORF_GC_B_MARK, gran) != 0u) falseMarked = 1;
+      if (porf_gc_bit(PORF_GC_B_MARK, gran) != 0u) ${falseMarked} = 1;
     }
     porf_gc_bit_clear(PORF_GC_B_MARK, gran);
     porf_gc_cons_scan_range((const u64*)&encoded, (const u64*)((const char*)&encoded + sizeof(encoded)));
-    stackMarked = porf_gc_bit(PORF_GC_B_MARK, gran) != 0u;
+    ${stackMarked} = porf_gc_bit(PORF_GC_B_MARK, gran) != 0u;
     porf_gc_bit_clear(PORF_GC_B_MARK, gran);
     *(u64*)(MEM + holder) = 0xffffffffffffffffull;
     *(f64*)(MEM + holder + 8) = encoded;
     porf_gc_bit_clear(PORF_GC_B_MARK, porf_gc_gran(holder));
     porf_gc_kinds[porf_gc_gran(holder)] = 0;
     porf_gc_cons_mark_block((i32)holder);
-    blockMarked = porf_gc_bit(PORF_GC_B_MARK, gran) != 0u;
+    ${blockMarked} = porf_gc_bit(PORF_GC_B_MARK, gran) != 0u;
   `;
   return stackMarked + blockMarked * 2 + falseMarked * 4;
 }

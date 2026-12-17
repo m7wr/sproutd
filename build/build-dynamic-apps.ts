@@ -6,7 +6,7 @@ import {bearssl,zig as ensureZig} from "./deps";
 import {linkApp} from "./link-app";
 // A pack of an alpha 21 line generation (alpha 21 and alpha 22: the pack's manifest.json carries the generation's
 // "channel"; the alpha 19 one has none) is linked by build/a21/build-dynamic-apps.ts, with the same arguments.
-if(["alpha-21","alpha-22","alpha-23","alpha-24", "alpha-25", "alpha-26"].includes(JSON.parse(readFileSync(join(resolve(process.argv[2]),"manifest.json"),"utf8")).channel))
+if(["alpha-21","alpha-22","alpha-23","alpha-24", "alpha-25", "alpha-26", "alpha-28"].includes(JSON.parse(readFileSync(join(resolve(process.argv[2]),"manifest.json"),"utf8")).channel))
  process.exit(Bun.spawnSync([process.execPath,join(import.meta.dir,"a21/build-dynamic-apps.ts"),...process.argv.slice(2)],{stdio:["inherit","inherit","inherit"]}).exitCode??1);
 const root=resolve(process.argv[2]),out=join(root,"native-host"),zig=await ensureZig();
 const commands:string[][]=[],buildMs:number[]=[];

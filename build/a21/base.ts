@@ -1,6 +1,6 @@
-// Compiler and shared-runtime base of the generation (bun build/build.ts OUT --porffor=alpha-26).
-//   bun build/a21/base.ts OUT_DIR [alpha-26]
-// 1. Copy the patched Porffor tree the toolchain ships (build/deps.ts porfforPatched: upstream alpha 26 with the
+// Compiler and shared-runtime base of the generation (bun build/build.ts OUT --porffor=alpha-28).
+//   bun build/a21/base.ts OUT_DIR [alpha-28]
+// 1. Copy the patched Porffor tree the toolchain ships (build/deps.ts porfforPatched: upstream alpha 28 with the
 //    toolchain's patch series applied; nothing is patched here).
 // 2. Compose the shared prelude: the preamble (host timers, compat declarations, rejection hook), the web classes
 //    (build/a21/web-classes.js: Porffor alpha 19's fetch classes with the toolchain's class patches, kept as a file,
@@ -15,13 +15,13 @@ import { createHash } from "node:crypto";
 import { join, resolve } from "node:path";
 import { PORFFOR, ROOT, porfforPatched } from "../deps";
 /** The one channel: the toolchain keeps one Porffor alpha at a time. */
-export type A21LineChannel = "alpha-26";
-export const A21_LINE_CHANNEL: A21LineChannel = "alpha-26";
+export type A21LineChannel = "alpha-28";
+export const A21_LINE_CHANNEL: A21LineChannel = "alpha-28";
 
 const sha = (s: string | Uint8Array) => createHash("sha256").update(s).digest("hex");
 /** Every compile against the alpha 21 generation uses these (the template script and the admission scanner too). */
 // --sb-allow-intrinsics: the template apps' worker.js holds the platform's own prelude (Porffor.c and the __Porffor_* helpers), which the
-// patched compiler refuses in any module that is not the entry (packages patch 0026). It is the platform's own code, so the flag is
+// patched compiler refuses in any module that is not the entry (packages patch 0017). It is the platform's own code, so the flag is
 // right HERE; the scanner that compiles a tenant's program (scan-dynamic-compatibility.ts) never passes it.
 export const A21_COMPILE_FLAGS = ["--sb-entry-file=/sproutd/app.js", "--sb-allow-intrinsics"];
 function editOnce(file: string, from: string, to: string) {
@@ -66,7 +66,7 @@ export function workerShape(code: string): { app: string; worker: string } {
   return { app: 'import "./worker.js";\n', worker };
 }
 
-/** porf__main.c as a shared object's private unit: no main, and porf_data_init reachable from the bridge. */
+/** porf_main.c as a shared object's private unit: no main, and porf_data_init reachable from the bridge. */
 export function prepareMainUnit(file: string) {
   const text = readFileSync(file, "utf8");
   if (text.includes("sb_data_init")) return;
@@ -109,7 +109,7 @@ export async function buildBaseA21(out: string, channel: string = A21_LINE_CHANN
     const status = await child.exited;
     variants.push({ name, sourceSha256: sha(code), code: status });
     if (status !== 0) throw new Error(readFileSync(join(out, `${name}.compile.err`), "utf8"));
-    prepareMainUnit(join(out, name, "porf__main.c"));
+    prepareMainUnit(join(out, name, "porf_main.c"));
     cpSync(join(out, "worker.js"), join(out, name, "source.js.txt"));
   }
   // The runtime prelude file stays inputs/shared-prelude.js (for sync-prelude checks).

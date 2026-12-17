@@ -30,7 +30,7 @@ for (const f of ["manifest.json", "app-0/metadata.json", "native-host/module-a.s
   if (!existsSync(join(generation, f))) { console.error(`${generation} is not a built generation (missing ${f})`); process.exit(2); }
 // A generation of the alpha 21 line (alpha 21 and alpha 22: manifest.json "channel"; the alpha 19 one has
 // none) is compiled by build/a21/compile-app.ts, with the same arguments.
-if (["alpha-21", "alpha-22", "alpha-23", "alpha-24", "alpha-25", "alpha-26"].includes(JSON.parse(readFileSync(join(generation, "manifest.json"), "utf8")).channel))
+if (["alpha-21", "alpha-22", "alpha-23", "alpha-24", "alpha-25", "alpha-26", "alpha-28"].includes(JSON.parse(readFileSync(join(generation, "manifest.json"), "utf8")).channel))
   process.exit(Bun.spawnSync([process.execPath, join(import.meta.dir, "a21/compile-app.ts"), ...process.argv.slice(2)], { stdio: ["inherit", "inherit", "inherit"] }).exitCode ?? 1);
 
 // Any other generation (the alpha 19 one, no "channel") is no longer compiled here: its scan, pack and linker were

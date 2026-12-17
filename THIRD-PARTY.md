@@ -22,7 +22,7 @@ is in `inputs/PROVENANCE.md`.
 
 | Component | Revision | Licence | Linked into user apps |
 | --- | --- | --- | --- |
-| Porffor | `alpha-26` @ `8037e56d` | MIT | yes (runtime + prelude) |
+| Porffor | `alpha-28` @ `728a70c3` | MIT | yes (runtime + prelude) |
 | uWebSockets / uSockets | `360c276d` / `ae52d1ed` | Apache-2.0 | no (frontend only) |
 | BearSSL | `7bea48e` (master) | MIT | yes |
 | SQLite | 3.50.4 | Public domain | yes |
@@ -47,14 +47,15 @@ Monocypher.
 
 - **What it is:** the JavaScript-to-C compiler sproutd uses to compile
   Workers ahead of time, and the runtime the compiled modules embed.
-- **Revision:** tag `alpha-26`, upstream commit
-  `8037e56d2b5cdb42cc57625a32766e49b63ce90b` (npm `0.0.0-alpha.26`), with
-  Sproutboat's 30-patch series applied. The series is
+- **Revision:** tag `alpha-28`, upstream commit
+  `728a70c372c220cd3ec22f6e274879825e5198c5` (npm `0.0.0-alpha.28`), with
+  Sproutboat's series applied (25 patches plus the generated precompiled
+  builtins table). The series is
   `packages/toolchain/porffor-patches/` in the `sproutboat-packages`
   repository; its sha256 is
-  `bbf3439e9349a804a47d02609aeb816efa5ba9ef85e57be5ea149d8608e391c0` and
+  `2ac80cc9420e0266a567bc9aed4fcffdbc3a2590b139f929cfd5ee5e25981695` and
   the patched tarball's sha256 is
-  `475b9829453fa05d4ead678af7ff9c41ace7570a6303bfe649a5629a2c1dde24`.
+  `10abea01f18323308d0fd397fb62d6bd326fd36a283d31895d9eb340ce9912f5`.
   Nothing is patched at build time: the patched tree is unpacked as it is.
   The tarball is seeded from a `sproutboat-packages` checkout or from
   `vendor/toolchain-vendor/` (not committed), or named by
@@ -68,7 +69,7 @@ Monocypher.
   `vendor/toolchain/a21/standalone-server/uws-shim.cpp` and
   `web-classes.js` derive from Porffor-generated code and are covered by
   this licence.
-- **Modifications:** yes, the 30-patch Sproutboat series above. No patched
+- **Modifications:** yes, the 25-patch Sproutboat series above. No patched
   Porffor tree is stored in this repository: it arrives as the pinned
   patched tarball, which the build downloads (or reuses from a local seed)
   and unpacks as it is.
@@ -271,8 +272,8 @@ boundary is explicit.
 
 | Component | Pin |
 | --- | --- |
-| Patched Porffor tarball (`porffor-patched.tar.gz`) | sha256 `475b9829453fa05d4ead678af7ff9c41ace7570a6303bfe649a5629a2c1dde24` |
-| Porffor patch series | sha256 `bbf3439e9349a804a47d02609aeb816efa5ba9ef85e57be5ea149d8608e391c0` |
+| Patched Porffor tarball (`porffor-patched.tar.gz`) | sha256 `10abea01f18323308d0fd397fb62d6bd326fd36a283d31895d9eb340ce9912f5` |
+| Porffor patch series | sha256 `2ac80cc9420e0266a567bc9aed4fcffdbc3a2590b139f929cfd5ee5e25981695` |
 | uWebSockets commit | `360c276d609d59af56ae6932adb95154ace9f15f` |
 | uSockets commit (submodule) | `ae52d1edea0182de655bde4d445858b3b02d6219` |
 | uWebSockets pristine source | sha256 `5a67d7ebcd10ab4ccf041b6217572cdc717ce62044580a7dcd10291682eea9b9` |
