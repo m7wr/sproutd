@@ -85,7 +85,7 @@ jobs:
       # (the patched Porffor tarball from the public sproutboat/packages repo at the commit
       # it pins) and the cache only survives what its SHA-256 check accepts.
       - name: Cache pinned archives
-        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .sproutd-cache/archives
           key: sproutd-archives-${{ runner.arch }}-${{ hashFiles('build/deps.ts', 'vendor/toolchain/vendor/porffor-patched.json') }}
@@ -125,7 +125,7 @@ jobs:
       # The gate and image smoke jobs seed this verified archive into the first compile, so a slow
       # ziglang.org download cannot fail a release; build/deps.ts checks it against its pinned SHA-256.
       - name: Upload verified Zig archive
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: zig-archive-${{ matrix.arch }}
           path: .sproutd-cache/archives/zig-*-linux-0.16.0.tar.xz
@@ -133,7 +133,7 @@ jobs:
           retention-days: 7
 
       - name: Upload release artifacts
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: sproutd-linux-${{ matrix.arch }}
           path: |
@@ -166,7 +166,7 @@ jobs:
           persist-credentials: false
 
       - name: Download release artifacts
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: sproutd-linux-*
           merge-multiple: true
@@ -216,7 +216,7 @@ jobs:
           test "$(jq '.assets | length' "dist/sproutd-${VERSION}-checksums.json")" = 4
 
       - name: Upload checked release files
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-files
           path: |
@@ -242,7 +242,7 @@ jobs:
           printf '%s' "$TAG" | grep -Eq '^v[0-9]{4}\.[0-9]{2}\.[0-9]{2}(\.[1-9][0-9]*)?(-rc\.[1-9][0-9]*)?$' || { echo "::error::tag '$TAG' is not vYYYY.MM.DD[.N][-rc.K]"; exit 1; }
 
       - name: Download checked release files
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: release-files
           path: dist
@@ -322,7 +322,7 @@ jobs:
 
       - name: Download release artifacts
         if: steps.visibility.outputs.private == 'false'
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: sproutd-linux-*
           merge-multiple: true
@@ -342,7 +342,7 @@ jobs:
 
       - name: Attest the tarballs, the checksums file and the installer
         if: steps.visibility.outputs.private == 'false'
-        uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: |
             dist/*.tar.gz
@@ -383,7 +383,7 @@ jobs:
           node-version: 22
 
       - name: Download verified Zig archive
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: zig-archive-${{ matrix.arch }}
           path: zig-seed
@@ -430,13 +430,13 @@ jobs:
           persist-credentials: false
 
       - name: Download this architecture's release files
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: sproutd-linux-${{ matrix.arch }}
           path: dist
 
       - name: Download verified Zig archive
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: zig-archive-${{ matrix.arch }}
           path: zig-seed
@@ -476,7 +476,7 @@ jobs:
           done
 
       - name: Upload the digests
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: image-digests-${{ matrix.arch }}
           path: digests/*
@@ -498,7 +498,7 @@ jobs:
       REGISTRY_USER: ${{ github.actor }}
     steps:
       - name: Download image digests
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: image-digests-*
           merge-multiple: true
@@ -544,7 +544,7 @@ jobs:
           persist-credentials: false
 
       - name: Download verified Zig archive
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: zig-archive-${{ matrix.arch }}
           path: zig-seed
