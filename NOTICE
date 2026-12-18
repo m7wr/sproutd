@@ -160,31 +160,31 @@ Mozilla CA certificate data (the trust anchors)
   pinned sha256).
 
 Zig
-  Version:   0.16.0
+  Version:   0.17.1
   Licence:   MIT (Expat)
   Copyright: Copyright (c) Zig contributors
-  Source:    https://ziglang.org/download/0.16.0/
+  Source:    https://ziglang.org/download/0.17.1/
   Linked into user apps: no. Zig is the cross-compiler and linker, part of
   the build and the future compile kit. If a compile kit ships Zig, it must
   carry Zig's LICENSE and the licences of the bundled components below.
   Modified: no.
 
 Zig's compiler-rt
-  Revision:  bundled with Zig 0.16.0 (lib/compiler_rt)
+  Revision:  bundled with Zig 0.17.1 (lib/compiler_rt)
   Licence:   MIT
   Copyright: Copyright (c) Zig contributors; portions are ported from musl,
              Copyright (c) 2005-2020 Rich Felker, et al.
-  Source:    bundled with Zig 0.16.0 (https://ziglang.org)
+  Source:    bundled with Zig 0.17.1 (https://ziglang.org)
   Linked into user apps: yes. The compiler-rt builtins are linked into the
   generated binaries, application modules included.
   Modified: no.
 
 LLVM C++ runtime bundled with Zig (libc++, libc++abi, libunwind)
-  Revision:  bundled with Zig 0.16.0
+  Revision:  bundled with Zig 0.17.1
   Licence:   Apache-2.0 WITH LLVM-exception
   Copyright: Copyright (c) 2009-2019 by the contributors listed in LLVM's
              CREDITS.TXT
-  Source:    https://llvm.org (bundled with Zig 0.16.0)
+  Source:    https://llvm.org (bundled with Zig 0.17.1)
   Linked into user apps: no. The LLVM C++ runtime is linked statically into
   native-host, the C++ frontend; application modules are C and do not link
   it.

@@ -5,23 +5,23 @@ import { expect, test } from "bun:test";
 import { downloadAttempts, downloadPinnedArchive, downloadTimeoutMs, zigDownloadUrl, zigDownloadUrls } from "../build/deps";
 
 test("Zig downloads from ziglang.org by default", () => {
-  expect(zigDownloadUrl("zig-x86_64-linux-0.16.0", undefined)).toBe(
-    "https://ziglang.org/download/0.16.0/zig-x86_64-linux-0.16.0.tar.xz",
+  expect(zigDownloadUrl("zig-x86_64-linux-0.17.1", undefined)).toBe(
+    "https://ziglang.org/download/0.17.1/zig-x86_64-linux-0.17.1.tar.xz",
   );
 });
 
 test("SPROUTD_ZIG_MIRROR replaces the download base, trailing slashes or not", () => {
-  expect(zigDownloadUrl("zig-aarch64-macos-0.16.0", "https://mirror.example/zig/download/")).toBe(
-    "https://mirror.example/zig/download/0.16.0/zig-aarch64-macos-0.16.0.tar.xz",
+  expect(zigDownloadUrl("zig-aarch64-macos-0.17.1", "https://mirror.example/zig/download/")).toBe(
+    "https://mirror.example/zig/download/0.17.1/zig-aarch64-macos-0.17.1.tar.xz",
   );
-  expect(zigDownloadUrl("zig-aarch64-macos-0.16.0", "  http://mirror.example/zig  ")).toBe(
-    "http://mirror.example/zig/0.16.0/zig-aarch64-macos-0.16.0.tar.xz",
+  expect(zigDownloadUrl("zig-aarch64-macos-0.17.1", "  http://mirror.example/zig  ")).toBe(
+    "http://mirror.example/zig/0.17.1/zig-aarch64-macos-0.17.1.tar.xz",
   );
 });
 
 test("a mirror that is not an http(s) base is refused by name", () => {
-  expect(() => zigDownloadUrl("zig-x86_64-linux-0.16.0", "mirror.example/zig")).toThrow("SPROUTD_ZIG_MIRROR");
-  expect(() => zigDownloadUrl("zig-x86_64-linux-0.16.0", "ftp://mirror.example/zig")).toThrow("SPROUTD_ZIG_MIRROR");
+  expect(() => zigDownloadUrl("zig-x86_64-linux-0.17.1", "mirror.example/zig")).toThrow("SPROUTD_ZIG_MIRROR");
+  expect(() => zigDownloadUrl("zig-x86_64-linux-0.17.1", "ftp://mirror.example/zig")).toThrow("SPROUTD_ZIG_MIRROR");
 });
 
 test("a mirror with userinfo, a query or a fragment is refused, without echoing it back", () => {
@@ -41,7 +41,7 @@ test("a mirror with userinfo, a query or a fragment is refused, without echoing 
   for (const mirror of refused) {
     let message = "";
     try {
-      zigDownloadUrl("zig-x86_64-linux-0.16.0", mirror);
+      zigDownloadUrl("zig-x86_64-linux-0.17.1", mirror);
     } catch (error) {
       message = error instanceof Error ? error.message : String(error);
     }
@@ -50,8 +50,8 @@ test("a mirror with userinfo, a query or a fragment is refused, without echoing 
     expect(message).not.toContain("not-a-real-value");
   }
   // An @ in the path is not userinfo and stays a usable base.
-  expect(zigDownloadUrl("zig-x86_64-linux-0.16.0", "https://mirror.example/@zig")).toBe(
-    "https://mirror.example/@zig/0.16.0/zig-x86_64-linux-0.16.0.tar.xz",
+  expect(zigDownloadUrl("zig-x86_64-linux-0.17.1", "https://mirror.example/@zig")).toBe(
+    "https://mirror.example/@zig/0.17.1/zig-x86_64-linux-0.17.1.tar.xz",
   );
 });
 
@@ -63,19 +63,19 @@ test("a download times out after 150 seconds per attempt unless SPROUTD_DOWNLOAD
 test("Zig tries shuffled community mirrors before ziglang.org, unless SPROUTD_ZIG_MIRROR names one base", async () => {
   const list = "https://mirror.one/zig\nhttps://mirror.two/zig\nnot-a-url\n";
   const urls = await zigDownloadUrls(
-    "zig-x86_64-linux-0.16.0",
+    "zig-x86_64-linux-0.17.1",
     undefined,
     async () => new Response(list, { status: 200 }),
     1000,
   );
   expect(urls).toHaveLength(3);
-  expect(urls.at(-1)).toBe("https://ziglang.org/download/0.16.0/zig-x86_64-linux-0.16.0.tar.xz");
+  expect(urls.at(-1)).toBe("https://ziglang.org/download/0.17.1/zig-x86_64-linux-0.17.1.tar.xz");
   expect(new Set(urls.slice(0, -1))).toEqual(
-    new Set(["https://mirror.one/zig/zig-x86_64-linux-0.16.0.tar.xz", "https://mirror.two/zig/zig-x86_64-linux-0.16.0.tar.xz"]),
+    new Set(["https://mirror.one/zig/zig-x86_64-linux-0.17.1.tar.xz", "https://mirror.two/zig/zig-x86_64-linux-0.17.1.tar.xz"]),
   );
   let fetched = false;
   const pinned = await zigDownloadUrls(
-    "zig-x86_64-linux-0.16.0",
+    "zig-x86_64-linux-0.17.1",
     "https://mirror.example/zig",
     async () => {
       fetched = true;
@@ -83,17 +83,17 @@ test("Zig tries shuffled community mirrors before ziglang.org, unless SPROUTD_ZI
     },
     1000,
   );
-  expect(pinned).toEqual(["https://mirror.example/zig/0.16.0/zig-x86_64-linux-0.16.0.tar.xz"]);
+  expect(pinned).toEqual(["https://mirror.example/zig/0.17.1/zig-x86_64-linux-0.17.1.tar.xz"]);
   expect(fetched).toBe(false);
   const offline = await zigDownloadUrls(
-    "zig-x86_64-linux-0.16.0",
+    "zig-x86_64-linux-0.17.1",
     undefined,
     async () => {
       throw new Error("offline");
     },
     1000,
   );
-  expect(offline).toEqual(["https://ziglang.org/download/0.16.0/zig-x86_64-linux-0.16.0.tar.xz"]);
+  expect(offline).toEqual(["https://ziglang.org/download/0.17.1/zig-x86_64-linux-0.17.1.tar.xz"]);
 });
 
 test("a timeout that is not a positive number of milliseconds is refused by name", () => {
@@ -118,7 +118,7 @@ test("a download from a server that never answers gives up at the timeout", asyn
   const server = Bun.serve({ port: 0, fetch: () => new Promise<Response>(() => {}) });
   try {
     await expect(
-      downloadPinnedArchive("zig-x86_64-linux-0.16.0.tar.xz", `http://127.0.0.1:${server.port}/zig.tar.xz`, 50, 1),
+      downloadPinnedArchive("zig-x86_64-linux-0.17.1.tar.xz", `http://127.0.0.1:${server.port}/zig.tar.xz`, 50, 1),
     ).rejects.toThrow("did not finish within 50 ms");
   } finally {
     server.stop(true);
@@ -137,7 +137,7 @@ test("a transient server error is retried, then the archive is returned", async 
   });
   try {
     const bytes = await downloadPinnedArchive(
-      "zig-x86_64-linux-0.16.0.tar.xz",
+      "zig-x86_64-linux-0.17.1.tar.xz",
       `http://127.0.0.1:${server.port}/zig.tar.xz`,
       1000,
       3,
@@ -161,7 +161,7 @@ test("a permanent HTTP answer is not retried, and exhausted retries say how many
   });
   try {
     const url = `http://127.0.0.1:${server.port}/zig.tar.xz`;
-    await expect(downloadPinnedArchive("zig-x86_64-linux-0.16.0.tar.xz", url, 50, 3, 1)).rejects.toThrow("HTTP 404");
+    await expect(downloadPinnedArchive("zig-x86_64-linux-0.17.1.tar.xz", url, 50, 3, 1)).rejects.toThrow("HTTP 404");
     expect(requests).toBe(1);
   } finally {
     server.stop(true);
@@ -176,7 +176,7 @@ test("a permanent HTTP answer is not retried, and exhausted retries say how many
   });
   try {
     await expect(
-      downloadPinnedArchive("zig-x86_64-linux-0.16.0.tar.xz", `http://127.0.0.1:${failing.port}/zig.tar.xz`, 50, 2, 1),
+      downloadPinnedArchive("zig-x86_64-linux-0.17.1.tar.xz", `http://127.0.0.1:${failing.port}/zig.tar.xz`, 50, 2, 1),
     ).rejects.toThrow("gave up after 2 attempts");
     expect(failures).toBe(2);
   } finally {
@@ -198,7 +198,7 @@ test("a failed mirror falls through to the next URL and the final source still r
   });
   try {
     const urls = [`http://127.0.0.1:${server.port}/mirror.tar.xz`, `http://127.0.0.1:${server.port}/official.tar.xz`];
-    const bytes = await downloadPinnedArchive("zig-x86_64-linux-0.16.0.tar.xz", urls, 1000, 2, 1);
+    const bytes = await downloadPinnedArchive("zig-x86_64-linux-0.17.1.tar.xz", urls, 1000, 2, 1);
     expect(new TextDecoder().decode(bytes)).toBe("zig bytes");
     expect(seen).toEqual(["/mirror.tar.xz", "/official.tar.xz", "/official.tar.xz"]);
   } finally {
@@ -210,7 +210,7 @@ test("when every fallback URL fails, the error lists the sources tried", async (
   const server = Bun.serve({ port: 0, fetch: () => new Response("missing", { status: 404 }) });
   try {
     const urls = [`http://127.0.0.1:${server.port}/one.tar.xz`, `http://127.0.0.1:${server.port}/two.tar.xz`];
-    await expect(downloadPinnedArchive("zig-x86_64-linux-0.16.0.tar.xz", urls, 1000, 2, 1)).rejects.toThrow(
+    await expect(downloadPinnedArchive("zig-x86_64-linux-0.17.1.tar.xz", urls, 1000, 2, 1)).rejects.toThrow(
       "could not download from any source; tried 2 URL(s)",
     );
   } finally {

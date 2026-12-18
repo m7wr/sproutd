@@ -352,7 +352,7 @@ jobs:
         run: |
           set -eu
           seed=
-          for f in "$SPROUTD_CACHE"/archives/zig-*-linux-0.16.0.tar.xz; do
+          for f in "$SPROUTD_CACHE"/archives/zig-*-linux-0.17.1.tar.xz; do
             if [ -f "$f" ]; then seed=$f; break; fi
           done
           if [ -n "$seed" ]; then export SPROUTD_ZIG_ARCHIVE="$seed"; fi
@@ -414,7 +414,7 @@ jobs:
         run: |
           set -eu
           seed=
-          for f in "$SPROUTD_CACHE"/archives/zig-*-linux-0.16.0.tar.xz; do
+          for f in "$SPROUTD_CACHE"/archives/zig-*-linux-0.17.1.tar.xz; do
             if [ -f "$f" ]; then seed=$f; break; fi
           done
           if [ -n "$seed" ]; then export SPROUTD_ZIG_ARCHIVE="$seed"; fi

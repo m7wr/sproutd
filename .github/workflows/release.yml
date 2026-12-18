@@ -128,7 +128,7 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: zig-archive-${{ matrix.arch }}
-          path: .sproutd-cache/archives/zig-*-linux-0.16.0.tar.xz
+          path: .sproutd-cache/archives/zig-*-linux-0.17.1.tar.xz
           if-no-files-found: error
           retention-days: 7
 
@@ -395,7 +395,7 @@ jobs:
           GATE_REF: ${{ github.sha }}
         run: |
           set -eu
-          seed=$(find zig-seed -maxdepth 1 -name 'zig-*-linux-0.16.0.tar.xz' -print -quit)
+          seed=$(find zig-seed -maxdepth 1 -name 'zig-*-linux-0.17.1.tar.xz' -print -quit)
           test -n "$seed" || { echo "::error::the verified Zig archive is missing"; exit 1; }
           SPROUTD_ZIG_ARCHIVE="$PWD/$seed" bash test/release-gate.sh "${TAG#v}"
 
@@ -456,7 +456,7 @@ jobs:
       - name: Smoke test full and slim images
         run: |
           set -eu
-          seed=$(find zig-seed -maxdepth 1 -name 'zig-*-linux-0.16.0.tar.xz' -print -quit)
+          seed=$(find zig-seed -maxdepth 1 -name 'zig-*-linux-0.17.1.tar.xz' -print -quit)
           test -n "$seed" || { echo "::error::the verified Zig archive is missing"; exit 1; }
           SPROUTD_ZIG_ARCHIVE="$PWD/$seed" bash test/container-smoke.sh sproutd-release:full sproutd-release:slim
 
@@ -553,7 +553,7 @@ jobs:
         run: |
           set -eu
           VERSION="${TAG#v}"
-          seed=$(find zig-seed -maxdepth 1 -name 'zig-*-linux-0.16.0.tar.xz' -print -quit)
+          seed=$(find zig-seed -maxdepth 1 -name 'zig-*-linux-0.17.1.tar.xz' -print -quit)
           test -n "$seed" || { echo "::error::the verified Zig archive is missing"; exit 1; }
           printf '%s' "$REGISTRY_TOKEN" | docker login ghcr.io -u "$REGISTRY_USER" --password-stdin
           docker pull "${IMAGE}:${VERSION}"

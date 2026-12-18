@@ -80,12 +80,12 @@ const SQLITE = {
   sha256: "1d3049dd0f830a025a53105fc79fd2ab9431aea99e137809d064d8ee8356b032",
   seeds: [] as string[],
 };
-const ZIG_VERSION = "0.16.0";
+const ZIG_VERSION = "0.17.1";
 const ZIG_SHA256: Record<string, string> = {
-  "x86_64-linux": "70e49664a74374b48b51e6f3fdfbf437f6395d42509050588bd49abe52ba3d00",
-  "aarch64-linux": "ea4b09bfb22ec6f6c6ceac57ab63efb6b46e17ab08d21f69f3a48b38e1534f17",
-  "x86_64-macos": "0387557ed1877bc6a2e1802c8391953baddba76081876301c522f52977b52ba7",
-  "aarch64-macos": "b23d70deaa879b5c2d486ed3316f7eaa53e84acf6fc9cc747de152450d401489",
+  "x86_64-linux": "3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a",
+  "aarch64-linux": "a1546d5646eb184437918d6635ca6b762a0e889eac09cef720ee7a1ed3fe7795",
+  "x86_64-macos": "9af07b20319fbd0c92ee46ad23e81d6a782b1aaea2cfb8dcbff35f1d2c7ddbb7",
+  "aarch64-macos": "75f1bc7a1e9852f17ec9a0c1895f767c4ec56d46bc8a834920eece1d0359dd8d",
 };
 
 const sha256 = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
@@ -306,7 +306,7 @@ export async function sqlite(): Promise<string> {
   return extract(await archive("sqlite-amalgamation-3500400.zip", SQLITE), join(CACHE, "sqlite-3.50.4"), "sqlite-amalgamation-3500400");
 }
 
-/** Zig 0.16.0 for this machine; SPROUTD_ZIG overrides, SPROUTD_ZIG_ARCHIVE seeds its archive, SPROUTD_ZIG_MIRROR moves the download. */
+/** Zig 0.17.1 for this machine; SPROUTD_ZIG overrides, SPROUTD_ZIG_ARCHIVE seeds its archive, SPROUTD_ZIG_MIRROR moves the download. */
 export async function zig(): Promise<string> {
   if (process.env.SPROUTD_ZIG) return process.env.SPROUTD_ZIG;
   const arch = process.arch === "arm64" ? "aarch64" : "x86_64";

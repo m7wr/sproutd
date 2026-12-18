@@ -29,9 +29,9 @@ is in `inputs/PROVENANCE.md`.
 | Monocypher | 4.0.2 | BSD-2-Clause OR CC0-1.0 | yes |
 | web-streams-polyfill | 4.3.0 | MIT | yes |
 | Mozilla CA data | `cacert-2026-08-13.pem` | MPL-2.0 | yes |
-| Zig | 0.16.0 | MIT | no (build tool) |
-| Zig compiler-rt | Zig 0.16.0 bundle | MIT | yes |
-| LLVM libc++ / libc++abi / libunwind | Zig 0.16.0 bundle | Apache-2.0 WITH LLVM-exception | no (native-host only) |
+| Zig | 0.17.1 | MIT | no (build tool) |
+| Zig compiler-rt | Zig 0.17.1 bundle | MIT | yes |
+| LLVM libc++ / libc++abi / libunwind | Zig 0.17.1 bundle | Apache-2.0 WITH LLVM-exception | no (native-host only) |
 | glibc | 2.31+ (system) | LGPL-2.1-or-later | yes (dynamic) |
 
 All licences above are compatible with distributing sproutd under
@@ -198,14 +198,14 @@ Monocypher.
 
 - **What it is:** the cross-compiler and linker that build the generation
   and application modules.
-- **Revision:** Zig 0.16.0. Pins in `build/deps.ts`:
-  `x86_64-linux` `70e49664a74374b48b51e6f3fdfbf437f6395d42509050588bd49abe52ba3d00`,
-  `aarch64-linux` `ea4b09bfb22ec6f6c6ceac57ab63efb6b46e17ab08d21f69f3a48b38e1534f17`,
-  `x86_64-macos` `0387557ed1877bc6a2e1802c8391953baddba76081876301c522f52977b52ba7`,
-  `aarch64-macos` `b23d70deaa879b5c2d486ed3316f7eaa53e84acf6fc9cc747de152450d401489`.
+- **Revision:** Zig 0.17.1. Pins in `build/deps.ts`:
+  `x86_64-linux` `3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a`,
+  `aarch64-linux` `a1546d5646eb184437918d6635ca6b762a0e889eac09cef720ee7a1ed3fe7795`,
+  `x86_64-macos` `9af07b20319fbd0c92ee46ad23e81d6a782b1aaea2cfb8dcbff35f1d2c7ddbb7`,
+  `aarch64-macos` `75f1bc7a1e9852f17ec9a0c1895f767c4ec56d46bc8a834920eece1d0359dd8d`.
 - **Licence:** MIT (Expat).
 - **Copyright:** Copyright (c) Zig contributors.
-- **Source:** https://ziglang.org/download/0.16.0/
+- **Source:** https://ziglang.org/download/0.17.1/
 - **Linked into user apps:** no. Zig is a build tool and is not linked into
   the output. A compile kit that ships Zig must carry Zig's `LICENSE` and
   the licences of its bundled components listed here.
@@ -215,11 +215,11 @@ Monocypher.
 
 - **What it is:** the compiler runtime builtins Zig links into generated
   binaries.
-- **Revision:** bundled with Zig 0.16.0 (`lib/compiler_rt`).
+- **Revision:** bundled with Zig 0.17.1 (`lib/compiler_rt`).
 - **Licence:** MIT.
 - **Copyright:** Copyright (c) Zig contributors; several files are ported
   from musl and carry `Copyright (c) 2005-2020 Rich Felker, et al.` (MIT).
-- **Source:** bundled with Zig 0.16.0 (https://ziglang.org).
+- **Source:** bundled with Zig 0.17.1 (https://ziglang.org).
 - **Linked into user apps:** yes. The builtins are linked into the generated
   binaries, application modules included.
 - **Licence text:** MIT, below.
@@ -228,13 +228,13 @@ Monocypher.
 
 - **What it is:** the C++ standard library, its ABI support, and the
   unwinder that the C++ frontend needs.
-- **Revision:** bundled with Zig 0.16.0 (`lib/libcxx`, `lib/libcxxabi`,
+- **Revision:** bundled with Zig 0.17.1 (`lib/libcxx`, `lib/libcxxabi`,
   `lib/libunwind`).
 - **Licence:** Apache-2.0 WITH LLVM-exception. The bundled `LICENSE.TXT`
   also records the legacy dual UIUC/MIT licence for older libc++ code.
 - **Copyright:** Copyright (c) 2009-2019 by the contributors listed in
   LLVM's `CREDITS.TXT`.
-- **Source:** https://llvm.org (bundled with Zig 0.16.0).
+- **Source:** https://llvm.org (bundled with Zig 0.17.1).
 - **Linked into user apps:** no. The LLVM C++ runtime is linked statically
   into `native-host`, the C++ frontend; application modules are C and do
   not link it.
@@ -280,8 +280,8 @@ boundary is explicit.
 | uWebSockets patched source | sha256 `edd82cbcbff70e06683b689239e9ef256fdad09b8b33eafce9762efd42b75547` |
 | BearSSL archive | sha256 `ed397832b1613582737d9c1ce01c1af74ad6a9e9c52a341e24433987cda0f372` |
 | SQLite amalgamation | sha256 `1d3049dd0f830a025a53105fc79fd2ab9431aea99e137809d064d8ee8356b032` |
-| Zig 0.16.0 (`x86_64-linux`) | sha256 `70e49664a74374b48b51e6f3fdfbf437f6395d42509050588bd49abe52ba3d00` |
-| Zig 0.16.0 (`aarch64-linux`) | sha256 `ea4b09bfb22ec6f6c6ceac57ab63efb6b46e17ab08d21f69f3a48b38e1534f17` |
+| Zig 0.17.1 (`x86_64-linux`) | sha256 `3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a` |
+| Zig 0.17.1 (`aarch64-linux`) | sha256 `a1546d5646eb184437918d6635ca6b762a0e889eac09cef720ee7a1ed3fe7795` |
 | Mozilla CA data (`vendor/trust-anchors.c`) | sha256 `24f517c176db2148d14aec66095d0a73636186026e8c8706512a07c79383af06` |
 | web-streams-polyfill | version 4.3.0 (no separate pin; embedded in the prelude, whose sha256 is in `inputs/PROVENANCE.md`) |
 

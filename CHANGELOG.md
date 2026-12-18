@@ -20,6 +20,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ent
 
 ## [Unreleased]
 
+### Changed
+
+- Zig moves from 0.16.0 to 0.17.1 for the pinned build toolchain: `build/deps.ts` pins the new archive hashes for `x86_64-linux`, `aarch64-linux`, `x86_64-macos` and `aarch64-macos`, and the CI and release archive paths, third-party notices, container and kit docs name 0.17.1. Cache keys include the version, so 0.16.0 archives and unpacked trees are untouched. The generation changes and needs the new `inputs/expected*.json` digests and requalification.
+
 ## [2026.12.18] - 2026-12-18
 
 ### Added
