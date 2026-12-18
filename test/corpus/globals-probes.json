@@ -9,5 +9,7 @@
   {"id":21007,"family":"global-performance-observer","body":"return new Response(typeof PerformanceObserver);"},
   {"id":21008,"family":"global-message-channel","body":"return new Response(typeof MessageChannel);"},
   {"id":21009,"family":"global-set-immediate-has-ref","body":"const h = setImmediate(() => {}); return new Response(String(h.hasRef()));"},
-  {"id":21010,"family":"global-process-chdir","body":"process.chdir('/tmp'); return new Response(process.cwd());"}
+  {"id":21010,"family":"global-process-chdir","body":"process.chdir('/tmp'); return new Response(process.cwd());"},
+  {"id":21011,"family":"global-performance-entry","body":"return new Response(String(typeof PerformanceEntry));"},
+  {"id":21012,"family":"global-performance-mark","body":"return new Response(String(typeof PerformanceMark));"}
 ]

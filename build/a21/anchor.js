@@ -117,7 +117,8 @@ globalThis.__sbStringAppendAnchor = (piece) => {
 globalThis.__sbGlobalsAnchor = () => [
   process, Buffer, global, queueMicrotask, structuredClone, TextEncoder, TextDecoder, Event, EventTarget, CustomEvent, MessageEvent,
   AbortController, AbortSignal, URL, URLSearchParams, Headers, Request, Response, FormData, Blob, File, atob, btoa, crypto,
-  CryptoKey, DOMException, performance, PerformanceObserver, Error.captureStackTrace, ReadableStream, ReadableStreamDefaultReader,
+  CryptoKey, DOMException, performance, PerformanceObserver, PerformanceEntry, PerformanceMark, Error.captureStackTrace, ReadableStream, ReadableStreamDefaultReader,
+  MessageChannel,
   WritableStream, WritableStreamDefaultWriter, TransformStream, CompressionStream, setTimeout, setInterval, setImmediate, clearTimeout, clearInterval, clearImmediate,
 ];
 // loose equality / typeof on unknown values, iterator protocol on unknown values, module namespace objects
