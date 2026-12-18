@@ -39,7 +39,7 @@ curl -fsSL https://sproutboat.com/sproutd/install.sh | sh
 The script ([scripts/install.sh](scripts/install.sh)) finds the newest final release when it runs
 (a release candidate is never it; `--version 2026.12.14` or `SPROUTD_VERSION=2026.12.14` installs a
 specific one), downloads the daemon and the compile kit from that GitHub release and checks both against the release's SHA-256 files. The installer
-brings its own Bun for compiling: it downloads Bun 1.4.5 from Bun's GitHub release and checks it
+brings its own Bun for compiling: it downloads Bun 1.5.0 from Bun's GitHub release and checks it
 against a pinned SHA-256. It installs everything under `~/.local` (`--prefix DIR` for another
 place), with no sudo. `sproutd` goes to `~/.local/bin`; the daemon, the compile kit and Bun go
 to `~/.local/share/sproutd/current`, and Bun is not put on your `PATH`. With `--no-bun` the
@@ -53,7 +53,7 @@ curl http://hello.localhost:8787/
 
 `sproutd` compiles the project first, with its own Bun (the first compile also downloads Zig).
 A later start with unchanged source compiles nothing. `--use-system-bun` compiles with the
-`bun` on your `PATH` instead (1.4.5 or later).
+`bun` on your `PATH` instead (1.5.0 or later).
 
 To run sproutd as a service on a server, install it, then:
 
@@ -85,7 +85,7 @@ sproutd-VERSION-linux-x64/bin/sproutd serve --use-system-bun ./hello
 
 `bin/sproutd` finds the daemon beside it and the kit in `sproutd-kit-VERSION` next to the
 daemon's directory. A hand install has no Bun of its own, so it compiles with
-`--use-system-bun` (Bun 1.4.5 or later on `PATH`).
+`--use-system-bun` (Bun 1.5.0 or later on `PATH`).
 
 [RELEASING.md](RELEASING.md) shows how to verify a release's provenance.
 

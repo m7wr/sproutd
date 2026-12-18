@@ -34,7 +34,7 @@ bun ./compile --wrangler ./my-app/wrangler.jsonc --out ./my-app/dist
 sproutd serve ./my-app/dist
 ```
 
-`bun` (1.3 or later; the release builds with 1.4.5) must be on `PATH`: the
+`bun` (1.3 or later; the release builds with 1.5.0) must be on `PATH`: the
 kit runs its compile driver and the Porffor compiler on it. Nothing else is
 needed; Zig is fetched on first use (below).
 

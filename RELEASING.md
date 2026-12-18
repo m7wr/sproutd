@@ -182,14 +182,14 @@ command goes to the daemon unchanged. It is written in sh, so serving prebuilt a
 needs nothing but the release.
 
 The kit runs on Bun. The release does not ship one: `scripts/install.sh` downloads
-Bun from Bun's own GitHub release (`oven-sh/bun` `bun-v1.4.5`, `bun-linux-x64.zip`),
+Bun from Bun's own GitHub release (`oven-sh/bun` `bun-v1.5.0`, `bun-linux-x64.zip`),
 checks it against the SHA-256 pinned in the script (`BUN_SHA256`, as Bun's
 `SHASUMS256.txt` gives it) and puts it in `<version>/bun/bun`, off `PATH`;
 `bin/sproutd` compiles with it. To move to another Bun, change `BUN_VERSION` and
 `BUN_SHA256` together, after checking the hash against that release's
 `SHASUMS256.txt`, and the `bun-version` the workflows build the kit with.
 `--no-bun` installs serve-only; `--use-system-bun` compiles with the `bun` on
-`PATH` (1.4.5 or later). The installer needs `curl`, `tar` and `unzip` (`unzip` unpacks
+`PATH` (1.5.0 or later). The installer needs `curl`, `tar` and `unzip` (`unzip` unpacks
 Bun's zip, so `--no-bun` does without it; busybox's `unzip` also works). With no `unzip`, it
 stops before downloading anything and names the install command for the distribution
 (`/etc/os-release`).

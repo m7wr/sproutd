@@ -43,7 +43,7 @@ Read `README.md` (design and limits) and `docs/operations.md` first.
 
 ## Build and test on a clean machine
 
-You need Bun 1.4.5 (the version CI pins), `bash` (the lint step runs `bash -n` on the
+You need Bun 1.5.0 (the version CI pins), `bash` (the lint step runs `bash -n` on the
 build scripts), a C++17 compiler, and network access to fetch the pinned
 archives. The daemon runs only on Linux (x86-64 and arm64), but the build cross-compiles on macOS.
 

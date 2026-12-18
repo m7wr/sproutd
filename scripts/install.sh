@@ -33,11 +33,11 @@
 set -eu
 
 REPO=sproutboat/sproutd
-# The Bun the compile kit runs on: oven-sh/bun bun-v1.4.5, assets bun-linux-x64.zip and bun-linux-aarch64.zip, their SHA-256 as the
+# The Bun the compile kit runs on: oven-sh/bun bun-v1.5.0, assets bun-linux-x64.zip and bun-linux-aarch64.zip, their SHA-256 as the
 # release's SHASUMS256.txt gives them.
-BUN_VERSION=1.4.5
-BUN_SHA256_X64=94559b3b528995a49452f9f2404cec74f2efd7d06e0a000a8cd214b02c3666eb
-BUN_SHA256_ARM64=18656a3bf0ea5641f5796ae4213b75255579a70a0fded2f337933785568cdf84
+BUN_VERSION=1.5.0
+BUN_SHA256_X64=a88270d43012c3dd0bf41f1977af753851c383b179c889ae1dba822c43533b8e
+BUN_SHA256_ARM64=24f0230bcb70747cf48920197a22ba4e057d67636381a3a764b6a77f7062f159
 
 die() { printf 'sproutd install: %s\n' "$*" >&2; exit 1; }
 # A version is the UTC date it shipped, plus .N (N = 1, 2, ...) for a later release on the same day, plus -rc.K (K = 1, 2, ...) for
