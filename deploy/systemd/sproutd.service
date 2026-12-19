@@ -15,7 +15,9 @@ Type=simple
 User=sproutd
 Group=sproutd
 # STATE: <id>/ (0700), <id>.versions/ (0711), <id>.log. The daemon creates the app
-# directories itself.
+# directories itself. With `uids` it makes STATE 0711; with a `ship-group` as well it
+# gives STATE to that group and makes it 0751, so the store user can list the spools
+# (the daemon's user must be in that group: usermod -aG sbship sproutd).
 StateDirectory=sproutd
 StateDirectoryMode=0711
 # The admin socket (0600, no auth beyond file mode) lives here, reachable by the sproutd user only.

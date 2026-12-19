@@ -216,6 +216,8 @@ jobs:
         run: c++ -std=c++17 -Wall -Wextra -Werror -o "$RUNNER_TEMP/fork-guard-test" test/fork-guard-test.cpp && "$RUNNER_TEMP/fork-guard-test"
       - name: "C++ test: config drop-ins"
         run: c++ -std=c++17 -Wall -Wextra -Werror -o "$RUNNER_TEMP/config-dropin-test" test/config-dropin-test.cpp && "$RUNNER_TEMP/config-dropin-test"
+      - name: "C++ test: state root permissions"
+        run: c++ -std=c++17 -Wall -Wextra -Werror -o "$RUNNER_TEMP/state-root-test" test/state-root-test.cpp && "$RUNNER_TEMP/state-root-test"
       - name: "C++ test: store gate client"
         run: c++ -std=c++17 -Wall -Wextra -Werror -o "$RUNNER_TEMP/gate-client-test" test/gate-client-test.cpp && "$RUNNER_TEMP/gate-client-test"
       - name: "C++ test: not-owner answer"
@@ -481,7 +483,7 @@ jobs:
         run: |
           set -euo pipefail
           for t in \
-            host-routes-test fork-guard-test config-dropin-test gate-client-test not-owner-test shard-test \
+            host-routes-test fork-guard-test config-dropin-test state-root-test gate-client-test not-owner-test shard-test \
             log-stamp-test egress-limit-test isolation-test parent-guard-test app-copies-test \
             sproutd-wrangler-test assets-serve-test listen-probe-test app-ports-test reply-rules-test body-hold-test; do
             c++ -std=c++17 -Wall -Wextra -g -O1 -fno-omit-frame-pointer \

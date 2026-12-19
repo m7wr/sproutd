@@ -16,6 +16,7 @@
 #include "app-copies.h"
 #include "listen-probe.h"
 #include "app-ports.h"
+#include "state-root.h"
 // The quotas' shared maths is not in the open tree (it leaves with the quota helper); only the slot count is used here.
 #if __has_include("quota-common.h")
 #include "quota-common.h"
@@ -1253,7 +1254,8 @@ static bool valid_app_id(const std::string& id);
 //   owner-lock on        every worker takes the app-wide storage owner lock (SB_OWNER_LOCK=1; a canary gets deny, SB_OWNER_WAIT_MS 25000)
 //   capture-scope ID L   capture every file of kinds L (d1, store, do-sql; a comma list) of app ID as LTX, into a spool beside its state
 //   capture-default L    the same for every app without a line of its own
-//   ship-group NAME      the spool of each app belongs to this group (mode 2770), so an unprivileged shipper can read and trim it
+//   ship-group NAME      the spool of each app belongs to this group (mode 2770), so an unprivileged shipper can read and trim it; with `uids`
+//                        the state root is given to this group too, mode 0751, so the shipper can list STATE to find the spools (other users only traverse)
 //   assets-views DIR     a worker may read DIR/ID (ID = its app id; made 0755 if absent), SB_ASSETS_DIR; off unless written, read at start (not by SIGHUP).
 //                        May be written in a drop-in, CONFIG.d/*.conf (src/config-dropin.h), which an older generation never reads
 // A scope is carried in AppSpec::capture as "scope:LIST": no binding name contains a colon, so it never collides with the
@@ -1695,7 +1697,7 @@ static bool stage_version(AppSpec& spec,const std::vector<std::string>& keep,std
 //   store-gate-fail-ms N a reply the store has not confirmed after N ms (default 30000) is answered 503
 //   store-shards N       the store has N shards and sends its read lease per shard (`S shard 0|1`, storage S4): a request for a gated app whose shard
 //                        this host does not serve is answered 503
-//   ship-group NAME      the spool is this group's, mode 2770, for an unprivileged shipper
+//   ship-group NAME      the spool is this group's, mode 2770, for an unprivileged shipper; with `uids` STATE is this group's, 0751, too
 //   assets-views DIR     a worker may also read DIR/ID (its app's view of the Cloud asset store, kept by the host agent) and gets SB_ASSETS_DIR
 //                        (absent: nothing changes; read when the host starts, a SIGHUP does not move it). A line may also be in a drop-in,
 //                        CONFIG.d/*.conf (src/config-dropin.h), which a generation that predates it never reads
@@ -2069,9 +2071,10 @@ static bool load_config_settings(const char* path,Config& config,bool settings_o
   if(mkdir(config.state.c_str(),0700) && errno!=EEXIST){fprintf(stderr,"config: cannot create %s\n",config.state.c_str());return false;}
   sandbox_open_selected=config.sandbox_open?1:0;startup_quiet=config.quiet;listen_address=config.listen;
   uid_base=config.uids;admin_path=config.admin;boot_lazy=config.lazy;assets_views=config.assets_views;{std::string bad;egresslimit::parse_nets(config.egress_deny,own_state->deny,bad);egresslimit::parse_nets(config.trusted_proxies,own_state->trusted,bad);own_state->trusted_text=config.trusted_proxies;}
-  // With per-app uids each tenant must reach STATE/ID: traverse, never list.
-  if(uid_base>=0 && chmod(config.state.c_str(),0711)){fprintf(stderr,"config: cannot chmod %s\n",config.state.c_str());return false;}
   state_root=config.state;log_piped=true;apply_settings(config);
+  // With per-app uids each tenant must reach STATE/ID: traverse, never list. With a ship group (the store's user)
+  // the state root is that group's, 0751: the store lists STATE to find the spools, tenants still only traverse.
+  {std::string error;if(!stateroot::prepare(config.state,uid_base>=0,ship_gid,error)){fprintf(stderr,"config: %s\n",error.c_str());return false;}}
   const std::string dir=state_root+"/.sproutd";
   if(mkdir(dir.c_str(),0700) && errno!=EEXIST){fprintf(stderr,"config: cannot create %s\n",dir.c_str());return false;}
   if(!daemon_abi.empty()){

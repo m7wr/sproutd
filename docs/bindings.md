@@ -17,7 +17,9 @@ identity that owns it and the sandbox around it; the runtime opens storage lazil
 fork, on the app's first binding call.
 
 ```
-STATE/                       0711 with per-app uids (traverse, never list), else 0700
+STATE/                       0751 with per-app uids and a ship group (owner rwx, ship group r-x so the store
+                             lists the spools, others --x traverse only); 0711 with per-app uids and no ship
+                             group (traverse, never list); else 0700
   ID/                        SB_DATA_DIR; 0700, owned by uid BASE+N
     store.sqlite             KV, Durable Object storage and alarms, queues, R2 metadata,
                              Analytics Engine, rate limits, Cache API (WAL: -wal, -shm)
@@ -750,7 +752,7 @@ variables, so turn it on only after the swap onto that generation.
 | `capture-default LIST` | the same for every app without a `capture` or `capture-scope` line of its own, including apps deployed later |
 | `store-gate PATH` | the unix socket of the store process's gate (storage S3). Replies, WebSocket messages and stream chunks of an app whose scope has the flag `gate` wait for the store to confirm that what the worker committed is durable on two replicas (or in an R2 bundle). Without this line a scope with `gate` refuses the config. A frame also leaves only while the store says it serves the shard (`S shard 1 ms`, the host counts exactly the validity it says; storage S5), and a cron, alarm or queue delivery of such an app is refused while it does not (S11). What the gate holds and what it does not: [`storage-gate-coverage.md`](storage-gate-coverage.md) |
 | `store-gate-fail-ms N` | a frame the store has not confirmed after N ms (default 30000) fails: a reply becomes a 503 the client may retry, a WebSocket closes with 1011 |
-| `ship-group NAME` | the spool belongs to this group, mode 2770, so an unprivileged shipper can read and trim it |
+| `ship-group NAME` | the spool belongs to this group, mode 2770, so an unprivileged shipper can read and trim it; with `uids` the state root is this group's too, mode 0751, so the store user can list STATE and find the spools while every other user only traverses it. The daemon's user must be a member of the group (`usermod -aG NAME sproutd`): the start fails if it cannot give STATE to the group |
 | `capture-baseline required [epoch N] [since T] [spread S]` | storage S12, written by the Cloud installer's `capture.conf`. **A host from before S12 does not know the word and refuses the whole config**: the generation floor on every path (a hand `ln -sfn`, a forced generation replace, an older installer that leaves the file). N is the capture epoch the baseline marker names (raised by the installer when capture goes off and on or the scope changes, so an older marker is stale), T (unix seconds) and S (seconds) pace every app's first baseline pass: an app waits for T plus its own offset in S. Optional; without it the epoch is 0 and there is no pacing |
 
 `capture-scope` replaces `capture ID DB` for the app (`SB_LTX_SCOPE` wins over `SB_LTX_DATABASE`). The app still needs
@@ -796,7 +798,9 @@ contract across runtime generations.
 **Spool.** With a scope, the worker's spool is `STATE/ID.ltx/`, a sibling of its state, like `ID.log` and `ID.versions`: not in the
 app's quota (the spool has its own budget in the next stage), reachable by a shipper without reaching the state, owned by the
 app's uid, group-owned by the ship group with mode 2770 when there is one (everything the worker makes in it keeps the group), private
-otherwise. The worker's sandbox allows it the same rights there as in its state. `purge` removes it, after writing
+otherwise. With per-app uids the state root itself is 0751 and the ship group's when there is a ship group, so the shipper can list
+`STATE/` to find the spools (`ID.ltx`) while the tenants and other users only traverse it; without a ship group it stays 0711.
+The worker's sandbox allows it the same rights there as in its state. `purge` removes it, after writing
 `STATE/.sproutd/ship/deletes/ID` (a marker the shipper reads: the app was deleted, not merely lost).
 
 | Path | Meaning |

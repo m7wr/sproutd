@@ -78,7 +78,7 @@ sanitizers, `Rust API (fmt, clippy, test)` checks `deploy/api-rs`, `Pre-publish 
 release checks, and `.github/workflows/release.yml` builds tagged releases. The main tests:
 
 - C++ unit tests in `test/`: `host-routes-test.cpp`, `fork-guard-test.cpp`,
-  `config-dropin-test.cpp`, `gate-client-test.cpp`, `not-owner-test.cpp`, `shard-test.cpp`,
+  `config-dropin-test.cpp`, `state-root-test.cpp`, `gate-client-test.cpp`, `not-owner-test.cpp`, `shard-test.cpp`,
   `egress-limit-test.cpp`, `log-stamp-test.cpp`, `isolation-test.cpp`,
   `parent-guard-test.cpp`, `app-copies-test.cpp`, `sproutd-wrangler-test.cpp`,
   `assets-serve-test.cpp`, `app-ports-test.cpp`, `listen-probe-test.cpp`

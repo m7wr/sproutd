@@ -2,8 +2,9 @@
 // storage, and nothing more than that, and nothing at all unless the config asks (dark).
 //   bun test/storage-s1-smoke.ts NATIVE_HOST_DIR        (Linux; native-host and proof/storage-module.so, from
 //                                                        bun build/host-smoke-build.ts DIR)
-// As root with SB_S1_UIDS=1 it also runs the per-app uid part: the spool is owned by the app's uid, group-owned by the ship group
-// (SB_S1_SHIP_GROUP, default nogroup), mode 2770, and the deleted marker appears when an app is purged.
+// As root with SB_S1_UIDS=1 it also runs the per-app uid part: the state root is the ship group's, 0751, so the store user can list
+// STATE while a user outside the ship group cannot (other --x traverse only), or 0711 without a ship group; the spool is owned by the
+// app's uid, group-owned by the ship group (SB_S1_SHIP_GROUP, default nogroup), mode 2770, and the deleted marker appears when an app is purged.
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import net from "node:net";
 import { join, resolve } from "node:path";
@@ -163,9 +164,18 @@ if (root && process.env.SB_S1_UIDS === "1") {
   const d = await start("uids", ["uids 61000", "owner-lock on", `ship-group ${group}`, "app t t.so", "capture-scope t d1,do-sql"]);
   const spool = await d.get("t", "/spool");
   const st = statSync(join(d.state, "t.ltx"));
+  const stateSt = statSync(d.state);
   const gid = Number(/gid=(\d+)/.exec(spool)?.[1] ?? -1);
   check("the spool is owned by the app's uid", st.uid >= 61000 && st.uid < 61000 + 1024, `uid ${st.uid}`);
   check("the spool is the ship group's, setgid, mode 2770", (st.mode & 0o7777) === 0o2770 && gid === st.gid && st.gid !== st.uid, `${(st.mode & 0o7777).toString(8)} gid ${st.gid} ${spool}`);
+  check("the state root is the ship group's, mode 0751 (the store lists the spools; others only traverse)", (stateSt.mode & 0o7777) === 0o751 && stateSt.gid === st.gid, `mode ${(stateSt.mode & 0o7777).toString(8)} gid ${stateSt.gid} ship ${st.gid}`);
+  // Keep the shipper and the tenant apart at the syscall level: uid 65534 is neither the owner (root) nor the ship group.
+  const otherGid = st.gid === 0 ? 65534 : 0;
+  const asShipper = Bun.spawnSync(["setpriv", "--reuid=65534", `--regid=${st.gid}`, "--clear-groups", "ls", "-1", d.state]);
+  const asOther = Bun.spawnSync(["setpriv", "--reuid=65534", `--regid=${otherGid}`, "--clear-groups", "ls", "-1", d.state]);
+  const traverse = Bun.spawnSync(["setpriv", "--reuid=65534", `--regid=${otherGid}`, "--clear-groups", "test", "-x", d.state]);
+  check("a process in the ship group (the store user) can list STATE and find the app's spool", asShipper.exitCode === 0 && asShipper.stdout.toString().split("\n").includes("t.ltx"), `${asShipper.exitCode} ${asShipper.stderr}`);
+  check("a process outside the ship group cannot list STATE but can traverse it for an app uid", asOther.exitCode !== 0 && traverse.exitCode === 0, `${asOther.exitCode} ${traverse.exitCode}`);
   check("what the worker makes in the spool keeps the group and is group-writable", /file_gid=\d+/.test(spool) && Number(/file_gid=(\d+)/.exec(spool)![1]) === st.gid && /file_mode=6[0-7][0-7]/.test(spool), spool);
   check("the worker still cannot write beside its state", /stray=refused/.test(spool), spool);
   await d.admin("remove t");
@@ -174,6 +184,10 @@ if (root && process.env.SB_S1_UIDS === "1") {
   check("purge writes the deleted marker for the shipper before the spool goes", purged.startsWith("ok purged") && existsSync(marker) && !existsSync(join(d.state, "t.ltx")), purged);
   if (existsSync(marker)) check("the marker is group-readable by the ship group", (statSync(marker).mode & 0o040) !== 0 && statSync(marker).gid === st.gid);
   await d.stop();
+  // Without a ship group the state root stays 0711 (tenants traverse, nobody lists).
+  const plainUids = await start("uids-no-ship", ["uids 61001", "app t t.so"]);
+  check("without a ship group the state root stays 0711", (statSync(plainUids.state).mode & 0o7777) === 0o711, (statSync(plainUids.state).mode & 0o7777).toString(8));
+  await plainUids.stop();
 } else console.log("SKIP the per-app uid part (needs root and SB_S1_UIDS=1)");
 
 const passed = checks.filter((c) => c.ok).length;
