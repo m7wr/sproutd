@@ -24,6 +24,17 @@ import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { closeSync, copyFileSync, cpSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
+import {
+  appBaseDefinitions,
+  appInstallBaselines,
+  appRelocationExterns,
+  appRelocationLines,
+  relativeAppNames,
+  renumberAppHook,
+  SPROUT_APP_LAYOUT_CONTRACT,
+  SPROUT_APP_VERSION,
+  sproutAppAbiHeader,
+} from "../../vendor/toolchain/a21/compile/sprout-app-abi";
 
 const HERE = import.meta.dir;
 const ROOT = resolve(HERE, "../..");
@@ -135,6 +146,10 @@ for (const name of ["transport.js.txt", "streams-expected.json", "shared-prelude
 // Alpha 23 passes DYN_REGS argument registers to a thunk (56b08ce5; four before) and marks every js function and thunk
 // PORF_CC (f85e9473: swiftcall on clang arm64, empty elsewhere). The typedef below must match the generated table.
 const renderText = readText(join(BASE, "compiler/compiler/render.js"));
+// Load-time bases need the render relative-addressing patch (draft 0027, owner exact-patch approval pending):
+// without it app unit C bakes absolute data/function-record/static-pointer offsets. Fail closed on that tree.
+if (!renderText.includes("const dataRelocs = [];") || !renderText.includes("porf_dbase_") || !renderText.includes("porf_fnrecs"))
+  throw new Error("the compiler tree lacks the render relative-addressing patch (draft 0027 in porffor-render-bases-draft): load-time bases cannot be built from absolute-addressing alpha 28");
 const DYN_REGS = renderText.includes("const DYN_REGS =") ? Number(/const DYN_REGS = (\d+);/.exec(renderText)![1]) : 4;
 const CCP = renderText.includes("#define PORF_CC") ? "PORF_CC " : ""; // what this tree's generated js functions carry
 const THUNK_PARAMS = ["u64", "jsval", ...Array(DYN_REGS).fill("jsval")].join(",");
@@ -145,7 +160,7 @@ const render = join(OUT, "compiler/compiler/render.js");
 let s = readText(render);
 if (!s.includes("import fs from 'node:fs';")) s = "import fs from 'node:fs';\n" + s;
 s = replaceOnce(s, "  const unitOrder = [ 'builtins', ...(units ?? []).map(u => u.id) ];", "  const unitOrder = [ 'builtins', ...(units ?? []).map(u => u.id) ];\n  const appUnit = units.find(u => u.name === 'worker.js').id;");
-s = replaceOnce(s, "  const staticEnd = off;", `  if (off >= ${ZERO_END}) throw new Error('zero data exceeds module ABI region');\n  const staticEnd = ${ZERO_END};`);
+s = replaceOnce(s, "  const staticEnd = off;", `  if (off >= ${ZERO_END}) throw new Error('zero data exceeds module ABI region');\n  const zeroDataEnd = off;\n  const staticEnd = ${ZERO_END};`);
 s = replaceOnce(s, "    let blobLen = runs.reduce((acc, [ start, end ]) => acc + end - start, 0);", "    if (process.env.SB_DYNAMIC_META) fs.writeFileSync(process.env.SB_DYNAMIC_META + '.bin', image);\n    let blobLen = runs.reduce((acc, [ start, end ]) => acc + end - start, 0);");
 s = replaceOnce(
   s,
@@ -153,7 +168,7 @@ s = replaceOnce(
   "  { const isApp = g => [ ...appModuleIds ].some(id => g.name.includes('#m' + id) || g.name.includes('_' + id + '_') || g.name.endsWith('_' + id)); globals = [ ...globals.filter(g => !isApp(g)), ...globals.filter(isApp) ]; }\n" +
     "  if (process.env.SB_DYNAMIC_META) {\n" +
     "    const protoLater = f => `${CT[f.retType]} ${fnSym(f)}(${needsCoro(f) ? 'porf_coro_call*' : f.params.map(p => CT[p.type]).join(', ') || 'void'});`;\n" +
-    "    fs.writeFileSync(process.env.SB_DYNAMIC_META, JSON.stringify({appUnit, fnBase, dbase, zbase, fnrecBase, fnNameOff, imageEnd, staticEnd,\n" +
+    "    fs.writeFileSync(process.env.SB_DYNAMIC_META, JSON.stringify({appUnit, fnBase, dbase, zbase, fnrecBase, fnNameOff, imageEnd, zeroDataEnd, staticEnd, relocs: dataRelocs,\n" +
     "      pinnedGlobals: globalThis.__sbGlobalsUsed ?? [],\n" +
     "      funcs: linkFuncs.map(f => ({sym:fnSym(f), unit:unitOf(f), proto:protoLater(f), flags:fnFlags(f), length:f.jsLength ?? 0})),\n" +
     "      globals: globals.map(g=>({name:globalNames[g.name], type:CT[g.type]}))}));\n" +
@@ -280,7 +295,7 @@ const common_spec: any = {
   header: sha(header),
   prelude: sha(prelude),
   zeroEnd: ZERO_END,
-  layout: "tail-tables-1",
+  layout: "tail-tables-2",
   ...common_identity(meta[0], join(OUT, "app-0")),
 };
 for (let i = 0; i < meta.length; i++) {
@@ -293,7 +308,7 @@ for (let i = 0; i < meta.length; i++) {
     header: sha(readText(join(src, "c/porf.h"))),
     prelude: sha(prelude),
     zeroEnd: ZERO_END,
-    layout: "tail-tables-1",
+    layout: "tail-tables-2",
     ...common_identity(m, src),
   };
   if (pyJson(spec, null, true) !== pyJson(common_spec, null, true)) {
@@ -382,25 +397,8 @@ function invoke_tables(main: string): { slot: string[]; fn: string[]; shape: str
   return found as { slot: string[]; fn: string[]; shape: string[] };
 }
 // C ABI remains private and hash-pinned. No app C constructors are allowed in trusted output.
-const abi_header =
-  `#pragma once
-#include "porf.h"
-typedef ` +
-  CCP +
-  `jsval (*SproutThunk)(` +
-  THUNK_PARAMS +
-  `);
-/* The runtime's merged thunk table: the common prefix, then the registered app's tail. */
-extern SproutThunk const* porf_thk;
-typedef struct {
- unsigned version,size,count; const char* hash;
- /* The five tables hold only the app's tail: entries [common_count, count). */
- const u8 *flags,*needs; const u16* lengths; const u32* names; SproutThunk const* thunks;
- jsval (*invoke)(u32,jsval,u32,jsval,jsval,i32,jsbits*);
- jsval (*coro_dispatch)(porf_coro_call*); u32 (*frame_bytes)(u32);
- void (*roots)(void); void (*raw_roots)(void); void (*install)(void);
-} SproutAppV1;
-`;
+// SproutAppV1 v2 (layout contract 2) and SproutBases come from the shared producer helper in the vendored toolchain.
+const abi_header = sproutAppAbiHeader(CCP, THUNK_PARAMS);
 writeText(join(OUT, "sprout-app-abi.h"), abi_header);
 const main0 = readText(join(OUT, "app-0/c/porf_main.c"));
 const app_globals = new Set<string>(meta[0].globals.filter((g: any) => app_global(meta[0], g.name)).map((g: any) => g.name));
@@ -419,7 +417,13 @@ for (let i = 0; i < meta.length; i++) {
   const src = join(OUT, `app-${i}`);
   const main = readText(join(src, "c/porf_main.c"));
   const names = new Set<string>(m.globals.filter((g: any) => app_global(m, g.name)).map((g: any) => g.name));
-  const app_units = Object.keys(m.fnBase).filter((u) => m.fnBase[u] >= common_count);
+  const app_units = Object.keys(m.fnBase).filter((u) => m.fnBase[u] >= common_count).sort();
+  const appCount = m.funcs.length - common_count;
+  const app_image = readFileSync(join(src, "metadata.json.bin"));
+  const relocs: { at: number; unit: string; zero: boolean }[] = m.relocs;
+  if (typeof m.zeroDataEnd !== "number" || !Array.isArray(relocs)) throw new Error(`app ${i}: metadata lacks zeroDataEnd/relocs: the compiler tree lacks the render relative-addressing patch (draft 0027)`);
+  const zeroSize = m.zeroDataEnd - common_zero_end;
+  if (!(zeroSize >= 0)) throw new Error(`app ${i}: zero data end ${m.zeroDataEnd} precedes common zero end ${common_zero_end}`);
   const parts: string[] = ['#include "sprout-app-abi.h"\nextern jsval porf_promise_settled(jsval,i32);\n'];
   // Existing declarations/prototypes at the start remain valid for common function calls.
   parts.push(main.slice(0, main.indexOf("static const u8 porf_data[]")).replaceAll('#include "porf.h"\n', ""));
@@ -430,14 +434,17 @@ for (let i = 0; i < meta.length; i++) {
   for (const name of names) {
     if (!declarations(main).some((l) => new RegExp("^\\w+ " + escapeRe(name) + "\\b").test(l))) throw new Error(`app ${i}: ${name} not declared`);
   }
-  for (const name of ["porf_fnflags", "porf_fnneeds_coro", "porf_fnlen", "porf_fnname"]) {
+  for (const name of ["porf_fnflags", "porf_fnneeds_coro", "porf_fnlen"]) {
     const line = new RegExp("^const \\w+ " + name + "\\[\\] = [^\\n]+", "m").exec(main)![0];
     const typ = /^const (\w+) /.exec(line)![1];
     parts.push(`static const ${typ} app_tail_${name.slice(5)}[] = ` + tail_initializer(line, m.funcs.length, "0") + ";\n");
   }
-  for (const u of app_units) {
-    parts.push(new RegExp("^const u32 porf_fnbase_" + escapeRe(u) + " = [^\\n]+", "m").exec(main)![0] + "\n");
-  }
+  // App tail names are (offset from the runtime nameBase) + 1, 0 for empty; names shared with a common function get a private copy.
+  const { blob: namesBlob, names: relativeNames } = relativeAppNames(app_image, common_name_end, m.imageEnd, m.fnNameOff, common_count);
+  if (relativeNames.length !== appCount) throw new Error(`app ${i}: ${relativeNames.length} app names, ${appCount} app functions`);
+  parts.push("static const u32 app_tail_fnname[] = { " + (relativeNames.join(", ") || "0") + " };\n");
+  // The app module owns mutable per-unit base symbols for its own units (install() sets them from SproutBases).
+  parts.push("static u32 app_fn_base;\n" + appBaseDefinitions(app_units));
   for (const name of ["porf_gc_mark_global_roots", "porf_gc_mark_global_raw_roots"]) {
     const body = functionBlock(main, name).body;
     const lines = body.split("\n");
@@ -454,59 +461,58 @@ for (let i = 0; i < meta.length; i++) {
   if (!thunks.slice(2, -2).split(", ").every((e) => e === "porf_thk_slow" || e === "porf_thk_bad" || Number(e.slice("porf_thk_".length)) >= common_count)) throw new Error(`app ${i}: thunk tail`);
   parts.push(`extern ${CCP}jsval porf_thk_slow(${THUNK_PARAMS});\nextern ${CCP}jsval porf_thk_bad(${THUNK_PARAMS});\n`);
   parts.push("static SproutThunk const app_tail_thunks[] = " + thunks + ";\n");
-  // Only app cases; the runtime consults the app for idx >= common_count and its switches keep the rest.
+  // Only app cases, renumbered to app-local offsets; the runtime consults the app for idx >= runtime common_count.
   for (const name of hooks) {
     const body = functionBlock(main, name).body;
     const tables = name === "porf_invoke" ? invoke_tables(main) : null;
-    if (tables === null) {
-      parts.push(body.replace(/^    case (\d+):[^\n]*\n/gm, (mm, d) => (Number(d) < common_count ? "" : mm)) + "\n");
-      continue;
-    }
-    // Alpha 24: the app owns the slots of its functions (slot 0 has no case, so the call falls through to the thunk), with
-    // fn and shape compacted to the slots they use; every shape case stays. The common prefix must be the runtime's.
-    const [slot, fn, shape] = [tables.slot, tables.fn, tables.shape];
-    if (slot.length !== m.funcs.length) throw new Error(`app ${i}: ${slot.length} invoke slots, ${m.funcs.length} functions`);
-    const common_slots = Math.max(0, ...slot.slice(0, common_count).map((s) => Number(s)));
-    if (!slot.slice(common_count).every((s) => Number(s) === 0 || Number(s) > common_slots)) throw new Error(`app ${i}: invoke slot overlap`);
-    // (build/a21/pack-compatibility-proof.ts runs this loop on admitted apps without a first variant: admission compared their common part.)
-    const base = invoke_tables(main0);
-    if (base !== null && !(slot.slice(0, common_count).join(",") === base.slot.slice(0, common_count).join(",") && fn.slice(0, common_slots + 1).join(",") === base.fn.slice(0, common_slots + 1).join(",") && shape.slice(0, common_slots + 1).join(",") === base.shape.slice(0, common_slots + 1).join(",")))
-      throw new Error(`app ${i}: invoke tables moved in the common prefix`);
-    const fn_tail = ["0"];
-    const shape_tail = ["0"];
-    const slot_tail: string[] = [];
-    const remap = new Map<number, number>();
-    for (const s0 of slot.slice(common_count)) {
-      const s = Number(s0);
-      if (s && !remap.has(s)) {
-        remap.set(s, fn_tail.length);
-        fn_tail.push(fn[s]);
-        shape_tail.push(shape[s]);
+    if (tables !== null) {
+      // Alpha 24: the app owns the slots of its functions (slot 0 has no case, so the call falls through to the thunk), with
+      // fn and shape compacted to the slots they use; every shape case stays. The common prefix must be the runtime's.
+      const [slot, fn, shape] = [tables.slot, tables.fn, tables.shape];
+      if (slot.length !== m.funcs.length) throw new Error(`app ${i}: ${slot.length} invoke slots, ${m.funcs.length} functions`);
+      const common_slots = Math.max(0, ...slot.slice(0, common_count).map((s) => Number(s)));
+      if (!slot.slice(common_count).every((s) => Number(s) === 0 || Number(s) > common_slots)) throw new Error(`app ${i}: invoke slot overlap`);
+      // (build/a21/pack-compatibility-proof.ts runs this loop on admitted apps without a first variant: admission compared their common part.)
+      const base = invoke_tables(main0);
+      if (base !== null && !(slot.slice(0, common_count).join(",") === base.slot.slice(0, common_count).join(",") && fn.slice(0, common_slots + 1).join(",") === base.fn.slice(0, common_slots + 1).join(",") && shape.slice(0, common_slots + 1).join(",") === base.shape.slice(0, common_slots + 1).join(",")))
+        throw new Error(`app ${i}: invoke tables moved in the common prefix`);
+      const fn_tail = ["0"];
+      const shape_tail = ["0"];
+      const slot_tail: string[] = [];
+      const remap = new Map<number, number>();
+      for (const s0 of slot.slice(common_count)) {
+        const s = Number(s0);
+        if (s && !remap.has(s)) {
+          remap.set(s, fn_tail.length);
+          fn_tail.push(fn[s]);
+          shape_tail.push(shape[s]);
+        }
+        slot_tail.push(String(remap.get(s) ?? 0));
       }
-      slot_tail.push(String(remap.get(s) ?? 0));
+      parts.push("static const u16 app_invoke_slot[] = { " + (slot_tail.join(", ") || "0") + " };\nstatic void* const app_invoke_fn[] = { " + fn_tail.join(", ") + " };\nstatic const u16 app_invoke_shape[] = { " + shape_tail.join(", ") + " };\n");
     }
-    parts.push("static const u16 app_invoke_slot[] = { " + (slot_tail.join(", ") || "0") + " };\nstatic void* const app_invoke_fn[] = { " + fn_tail.join(", ") + " };\nstatic const u16 app_invoke_shape[] = { " + shape_tail.join(", ") + " };\n");
-    parts.push(body.replaceAll("porf_invoke_slot[idx]", `app_invoke_slot[idx - ${common_count}u]`).replaceAll("porf_invoke_fn[slot]", "app_invoke_fn[slot]").replaceAll("porf_invoke_shape[slot]", "app_invoke_shape[slot]") + "\n");
+    parts.push(renumberAppHook(name, body, common_count, tables !== null) + "\n");
   }
-  const image = readFileSync(join(src, "metadata.json.bin"));
-  // App data can vary in length; the common address regions never move.
+  // App data can vary in length; the common address regions never move. The app copy starts at the runtime dataBase.
   const data_end = 1048576;
-  const records_end = 1048576 + m.funcs.length * 8;
-  const name_end = m.imageEnd;
-  const install: string[] = [];
-  let n = 0;
-  for (const [lo, hi] of [[common_data_end, data_end], [1048576 + common_count * 8, records_end], [common_name_end, name_end]]) {
-    const blob = stripTrailingZeros(image.subarray(lo - 16, hi - 16));
-    // Function record padding and name padding begin zero in the parent mapping.
-    parts.push(`static const unsigned char segment${n}[] = "` + octal(blob) + '";\n');
-    install.push(`memcpy(MEM+${lo},segment${n},${blob.length});`);
-    n++;
-  }
+  const dataBlob = stripTrailingZeros(app_image.subarray(common_data_end - 16, data_end - 16));
+  parts.push(`static const unsigned char segment0[] = "` + octal(dataBlob) + '";\n');
+  parts.push(`static const unsigned char segment1[] = "` + octal(namesBlob) + '";\n');
   const appfile = join(src, "c", glob(join(src, "c"), /^worker\.js\..*\.c$/)[0]);
   const appinit = MOD_INIT.exec(readText(appfile))![1];
-  parts.push("static void install(void){" + install.join("") + appinit + "();}\n");
+  const appUnitSet = new Set(app_units);
   parts.push(
-    `__attribute__((visibility("default"))) const SproutAppV1* sprout_app_v1(void) {static const SproutAppV1 app={1,sizeof(app),${m.funcs.length},"${abi}",app_tail_fnflags,app_tail_fnneeds_coro,app_tail_fnlen,app_tail_fnname,app_tail_thunks,porf_invoke,porf_coro_dispatch,porf_coro_frame_bytes,porf_gc_mark_global_roots,porf_gc_mark_global_raw_roots,install};return &app;}\n`,
+    appRelocationExterns(relocs, appUnitSet) +
+      "static void install(const SproutBases* b){app_fn_base=b->fnBase;" +
+      appInstallBaselines(m, app_units, common_count, common_data_end, common_zero_end) +
+      `memcpy(MEM+b->dataBase,segment0,${dataBlob.length}u);memcpy(MEM+b->nameBase,segment1,${namesBlob.length}u);` +
+      `for(u32 k=0;k<${appCount}u;k++){*(u32*)(MEM+b->recordsBase+k*8u)=b->fnBase+k;*(u32*)(MEM+b->recordsBase+k*8u+4u)=0u;}` +
+      appRelocationLines(relocs, m, appUnitSet, common_data_end, common_zero_end) +
+      appinit +
+      "();}\n",
+  );
+  parts.push(
+    `__attribute__((visibility("default"))) const SproutAppV1* sprout_app_v1(void) {static const SproutAppV1 app={${SPROUT_APP_VERSION},sizeof(app),${SPROUT_APP_LAYOUT_CONTRACT},"${abi}",${appCount},${zeroSize},${dataBlob.length},${namesBlob.length},app_tail_fnflags,app_tail_fnneeds_coro,app_tail_fnlen,app_tail_fnname,app_tail_thunks,porf_invoke,porf_coro_dispatch,porf_coro_frame_bytes,porf_gc_mark_global_roots,porf_gc_mark_global_raw_roots,install};return &app;}\n`,
   );
   let text = parts.join("");
   // porf_thk stays the runtime's merged table: the app's switches fall through to it.
@@ -581,6 +587,15 @@ for (const [name, typ] of [["porf_fnflags", "u8"], ["porf_fnneeds_coro", "u8"], 
 }
 // Bounds are variable after app registration (porf_invoke, porf_call0..4, porf_call_dynamic).
 main = main.replaceAll(`idx >= ${meta[0].funcs.length}u`, "idx >= active_function_count");
+// SproutAppV1 v2: the app module owns its units' mutable base symbols (install(const SproutBases*)); the runtime
+// keeps only the common units' definitions, which app unit C resolves to at load.
+for (const u of Object.keys(meta[0].fnBase).filter((unit) => meta[0].fnBase[unit] >= common_count)) {
+  for (const kind of ["fnbase", "dbase", "zbase"]) {
+    const re = new RegExp("^u32 porf_" + kind + "_" + escapeRe(u) + " = [^\\n]+\\n", "m");
+    if (!re.test(main)) throw new Error(`runtime main has no u32 porf_${kind}_${u} definition: the render relative-addressing patch (draft 0027) is missing from the compiler tree`);
+    main = main.replace(re, "");
+  }
+}
 const body = functionBlock(main, "p_main__main").body;
 const appinit0 = MOD_INIT.exec(readText(join(OUT, "app-0/c", glob(join(OUT, "app-0/c"), /^worker\.js\..*\.c$/)[0])))![1];
 const call = "\t" + appinit0 + "();";
@@ -613,13 +628,15 @@ static void sb_worker_init(void) {
  void* handle=dlopen(path,RTLD_NOW|RTLD_LOCAL);if(!handle){fprintf(stderr,"app module: %s\\n",dlerror());abort();}
  const SproutAppV1*(*get)(void)=dlsym(handle,"sprout_app_v1");
  const SproutAppV1* app=get?get():NULL;
- if(!app || app->version!=1 || app->size!=sizeof(*app) || strcmp(app->hash,"${abi}") || app->count<${common_count} || app->count>=65536){fprintf(stderr,"app ABI rejected\\n");abort();}
- active_app=app;active_function_count=app->count;
- // The app ships only its tail [common_count, count); it lands after the common prefix in the merged tables.
- const unsigned n=app->count-${common_count}u;
- memcpy(merged_fnflags+${common_count},app->flags,n);memcpy(merged_fnneeds_coro+${common_count},app->needs,n);memcpy(merged_fnlen+${common_count},app->lengths,n*2);memcpy(merged_fnname+${common_count},app->names,n*4);memcpy(merged_thunks+${common_count},app->thunks,n*sizeof(SproutThunk));
+ if(!app || app->version!=${SPROUT_APP_VERSION} || app->layoutContract!=${SPROUT_APP_LAYOUT_CONTRACT} || app->size!=sizeof(*app) || strcmp(app->hash,"${abi}") || app->appCount>=65536u || app->dataSize>1048576u || app->zeroSize>=${ZERO_END}u || app->nameSize>=4194304u || ${common_count}u+app->appCount>=65536u || ${common_data_end}u+app->dataSize>1048576u || ${common_zero_end}u+app->zeroSize>=${ZERO_END}u || ${common_name_end}u+app->nameSize>=4194304u){fprintf(stderr,"app ABI rejected\\n");abort();}
+ const SproutBases bases={${common_count}u,${common_data_end}u,${common_zero_end}u,${common_name_end}u,1048576u+${common_count}u*8u};
+ active_app=app;active_function_count=bases.fnBase+app->appCount;
+ // The app ships only its tail (appCount entries); it lands after the runtime common prefix in the merged tables.
+ const unsigned n=app->appCount;
+ memcpy(merged_fnflags+bases.fnBase,app->flags,n);memcpy(merged_fnneeds_coro+bases.fnBase,app->needs,n);memcpy(merged_fnlen+bases.fnBase,app->lengths,n*2);memcpy(merged_thunks+bases.fnBase,app->thunks,n*sizeof(SproutThunk));
+ for(unsigned k=0;k<n;k++){const u32 rel=app->names[k];merged_fnname[bases.fnBase+k]=rel?bases.nameBase+(rel-1u):0u;}
 ${reseed} volatile int anchor=0;porf_c_stack_top=(void*)&anchor;
- app->install();finish_app_init();
+ app->install(&bases);finish_app_init();
  porf_c_stack_top=NULL;
  if(g___forkInitCount.val!=1)abort();
 }
@@ -667,6 +684,7 @@ writeText(
       dynamicTemplate: true,
       compactIdle: false,
       abi,
+      layoutContract: "tail-tables-2",
       commonFunctionCount: common_count,
       appFunctionCounts: meta.map((m) => m.funcs.length - common_count),
       commonDataEnd: common_data_end,

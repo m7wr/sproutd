@@ -33,6 +33,17 @@ import {
   type DynamicMeta,
 } from "./common-identity";
 import { pythonJson, type PythonJsonValue } from "./python-json";
+import {
+  appBaseDefinitions,
+  appInstallBaselines,
+  appRelocationExterns,
+  appRelocationLines,
+  relativeAppNames,
+  renumberAppHook,
+  SPROUT_APP_LAYOUT_CONTRACT,
+  SPROUT_APP_VERSION,
+  sproutAppAbiHeader,
+} from "./sprout-app-abi";
 
 export interface PackOptions {
   frozen: string;
@@ -174,23 +185,12 @@ export function packAdmitted(options: PackOptions): string {
   const first = at(metas, 0);
   const commonCount = first.fnBase[first.appUnit] ?? 0;
   const commonDataEnd = first.dbase[first.appUnit] ?? 0;
+  if (typeof first.zbase[first.appUnit] !== "number") throw new Error("the first app has no common zero-data base");
+  const commonZeroEnd = first.zbase[first.appUnit]!;
   const firstImage = readFileSync(join(outDir, "app-0/metadata.json.bin"));
   const nameEnd = commonNameEnd(firstImage, first, commonCount);
 
-  const abiHeader = `#pragma once
-#include "porf.h"
-typedef ${convention.prefix}jsval (*SproutThunk)(${convention.thunkParameters});
-/* The runtime's merged thunk table: the common prefix, then the registered app's tail. */
-extern SproutThunk const* porf_thk;
-typedef struct {
- unsigned version,size,count; const char* hash;
- /* The five tables hold only the app's tail: entries [common_count, count). */
- const u8 *flags,*needs; const u16* lengths; const u32* names; SproutThunk const* thunks;
- jsval (*invoke)(u32,jsval,u32,jsval,jsval,i32,jsbits*);
- jsval (*coro_dispatch)(porf_coro_call*); u32 (*frame_bytes)(u32);
- void (*roots)(void); void (*raw_roots)(void); void (*install)(void);
-} SproutAppV1;
-`;
+  const abiHeader = sproutAppAbiHeader(convention.prefix, convention.thunkParameters);
   const abiHeaderPath = join(outDir, "sprout-app-abi.h");
   writeFileSync(abiHeaderPath, abiHeader);
   const main0 = readFileSync(join(outDir, "app-0/c/porf_main.c"), "utf8");
@@ -219,8 +219,16 @@ typedef struct {
     );
     const appUnits = Object.entries(meta.fnBase)
       .filter(([, unitBase]) => unitBase >= commonCount)
-      .map(([unit]) => unit);
+      .map(([unit]) => unit)
+      .sort();
     const functionCount = meta.funcs.length;
+    const appCount = functionCount - commonCount;
+    const image = unpacked(join(src, "metadata.json.bin"));
+    const relocs = meta.relocs;
+    if (typeof meta.zeroDataEnd !== "number" || !Array.isArray(relocs))
+      throw new Error(`app ${index}: metadata lacks zeroDataEnd/relocs: the generation's compiler tree lacks the render relative-addressing patch (draft 0027)`);
+    const zeroSize = meta.zeroDataEnd - commonZeroEnd;
+    if (!(zeroSize >= 0)) throw new Error(`app ${index}: zero data end ${meta.zeroDataEnd} precedes common zero end ${commonZeroEnd}`);
     const parts: string[] = ['#include "sprout-app-abi.h"\nextern jsval porf_promise_settled(jsval,i32);\n'];
     const dataAt = main.indexOf(sourceAnchor);
     check(dataAt >= 0, "the entry has no porf_data");
@@ -235,6 +243,7 @@ typedef struct {
     for (const name of names) check(declared.has(name), `no declaration for ${name}`);
     const constants = constantLines(main);
     for (const [name] of TABLES) {
+      if (name === "porf_fnname") continue;
       const line = constants.arrays.get(name);
       check(line !== undefined, `no table ${name}`);
       const type = /^const (\w+) /.exec(line ?? "")?.[1];
@@ -242,11 +251,12 @@ typedef struct {
         `static const ${type} app_tail_${name.slice(5)}[] = ${tailInitializer(line ?? "", commonCount, functionCount, "0")};\n`,
       );
     }
-    for (const unit of appUnits) {
-      const line = constants.words.get(`porf_fnbase_${unit}`);
-      check(line !== undefined, `no constant porf_fnbase_${unit}`);
-      parts.push(`${line}\n`);
-    }
+    // App tail names are (offset from the runtime nameBase) + 1, 0 for empty; names shared with a common function get a private copy.
+    const { blob: namesBlob, names: relativeNames } = relativeAppNames(image, nameEnd, meta.imageEnd, meta.fnNameOff, commonCount);
+    check(relativeNames.length === appCount, `${relativeNames.length} app names for ${appCount} app functions`);
+    parts.push(`static const u32 app_tail_fnname[] = { ${relativeNames.join(", ") || "0"} };\n`);
+    // The app module owns mutable per-unit base symbols for its own units (install() sets them from SproutBases).
+    parts.push("static u32 app_fn_base;\n" + appBaseDefinitions(appUnits));
     const simpleNames = allSimpleNames(names);
     const owned = (line: string): boolean => (simpleNames ? mentionsAny(line, names) : mentionsAnyByRegex(line, names));
     for (const name of ROOT_FUNCTIONS) {
@@ -272,69 +282,58 @@ typedef struct {
     for (const name of HOOKS) {
       const body = findFunction(main, name).text;
       const tables = name === "porf_invoke" ? invokeTables(main) : null;
-      if (tables === null) {
-        parts.push(
-          `${body.replace(/^ {4}case (\d+):[^\n]*\n/gm, (whole, number: string) => (Number(number) < commonCount ? "" : whole))}\n`,
+      if (tables !== null) {
+        const { slot, fn, signature } = tables;
+        check(slot.length === functionCount, `${slot.length} invoke slots for ${functionCount} functions`);
+        const commonSlots = Math.max(0, ...slot.slice(0, commonCount).map(Number));
+        check(
+          slot.slice(commonCount).every((entry) => Number(entry) === 0 || Number(entry) > commonSlots),
+          "an app function uses a common invoke slot",
         );
-        continue;
-      }
-      const { slot, fn, signature } = tables;
-      check(slot.length === functionCount, `${slot.length} invoke slots for ${functionCount} functions`);
-      const commonSlots = Math.max(0, ...slot.slice(0, commonCount).map(Number));
-      check(
-        slot.slice(commonCount).every((entry) => Number(entry) === 0 || Number(entry) > commonSlots),
-        "an app function uses a common invoke slot",
-      );
-      const sameCommonPart = (left: string[], right: string[]): boolean =>
-        left.slice(0, commonSlots + 1).join() === right.slice(0, commonSlots + 1).join();
-      check(
-        base === null ||
-          (slot.slice(0, commonCount).join() === base.slot.slice(0, commonCount).join() &&
-            sameCommonPart(fn, base.fn) &&
-            sameCommonPart(signature, base.signature)),
-        "the invoke tables of the common part differ from the runtime's",
-      );
-      const fnTail = ["0"];
-      const signatureTail = ["0"];
-      const slotTail: string[] = [];
-      const remap = new Map<number, number>();
-      for (const entry of slot.slice(commonCount)) {
-        const number = Number(entry);
-        if (number !== 0 && !remap.has(number)) {
-          remap.set(number, fnTail.length);
-          fnTail.push(at(fn, number));
-          signatureTail.push(at(signature, number));
+        const sameCommonPart = (left: string[], right: string[]): boolean =>
+          left.slice(0, commonSlots + 1).join() === right.slice(0, commonSlots + 1).join();
+        check(
+          base === null ||
+            (slot.slice(0, commonCount).join() === base.slot.slice(0, commonCount).join() &&
+              sameCommonPart(fn, base.fn) &&
+              sameCommonPart(signature, base.signature)),
+          "the invoke tables of the common part differ from the runtime's",
+        );
+        const fnTail = ["0"];
+        const signatureTail = ["0"];
+        const slotTail: string[] = [];
+        const remap = new Map<number, number>();
+        for (const entry of slot.slice(commonCount)) {
+          const number = Number(entry);
+          if (number !== 0 && !remap.has(number)) {
+            remap.set(number, fnTail.length);
+            fnTail.push(at(fn, number));
+            signatureTail.push(at(signature, number));
+          }
+          slotTail.push(String(remap.get(number) ?? 0));
         }
-        slotTail.push(String(remap.get(number) ?? 0));
+        parts.push(
+          `static const u16 app_invoke_slot[] = { ${slotTail.join(", ") || "0"} };\nstatic void* const app_invoke_fn[] = { ${fnTail.join(", ")} };\nstatic const u16 app_invoke_shape[] = { ${signatureTail.join(", ")} };\n`,
+        );
       }
-      parts.push(
-        `static const u16 app_invoke_slot[] = { ${slotTail.join(", ") || "0"} };\nstatic void* const app_invoke_fn[] = { ${fnTail.join(", ")} };\nstatic const u16 app_invoke_shape[] = { ${signatureTail.join(", ")} };\n`,
-      );
-      const renamed = body
-        .split("porf_invoke_slot[idx]")
-        .join(`app_invoke_slot[idx - ${commonCount}u]`)
-        .split("porf_invoke_fn[slot]")
-        .join("app_invoke_fn[slot]")
-        .split("porf_invoke_shape[slot]")
-        .join("app_invoke_shape[slot]");
-      parts.push(`${renamed}\n`);
+      parts.push(`${renumberAppHook(name, body, commonCount, tables !== null)}\n`);
     }
-    const image = unpacked(join(src, "metadata.json.bin"));
-    const ranges: [number, number][] = [
-      [commonDataEnd, FUNCTION_RECORDS_BASE],
-      [FUNCTION_RECORDS_BASE + commonCount * 8, FUNCTION_RECORDS_BASE + functionCount * 8],
-      [nameEnd, meta.imageEnd],
+    // App copy starts at the runtime dataBase; the app's names go at nameBase; function records are written in install().
+    const dataBlob = rtrimZeros(image.subarray(commonDataEnd - IMAGE_ORIGIN, FUNCTION_RECORDS_BASE - IMAGE_ORIGIN));
+    const segments: string[] = [
+      `static const unsigned char segment0[] = "${octalSegment(dataBlob)}";\n`,
+      `static const unsigned char segment1[] = "${octalSegment(namesBlob)}";\n`,
     ];
-    const segments: string[] = [];
-    const install: string[] = [];
-    ranges.forEach(([low, high], n) => {
-      const blob = rtrimZeros(image.subarray(low - IMAGE_ORIGIN, high - IMAGE_ORIGIN));
-      segments.push(`static const unsigned char segment${n}[] = "${octalSegment(blob)}";\n`);
-      install.push(`memcpy(MEM+${low},segment${n},${blob.length});`);
-    });
     const initializer = initializerPattern.exec(readFileSync(appUnitFile(join(src, "c")), "utf8"))?.[1];
     check(initializer !== undefined, "the app unit has no module initializer");
-    const tailText = `static void install(void){${install.join("")}${initializer}();}\n__attribute__((visibility("default"))) const SproutAppV1* sprout_app_v1(void) {static const SproutAppV1 app={1,sizeof(app),${functionCount},"${abi}",app_tail_fnflags,app_tail_fnneeds_coro,app_tail_fnlen,app_tail_fnname,app_tail_thunks,porf_invoke,porf_coro_dispatch,porf_coro_frame_bytes,porf_gc_mark_global_roots,porf_gc_mark_global_raw_roots,install};return &app;}\n`;
+    const appUnitSet = new Set(appUnits);
+    const tailText =
+      appRelocationExterns(relocs, appUnitSet) +
+      `static void install(const SproutBases* b){app_fn_base=b->fnBase;${appInstallBaselines(meta, appUnits, commonCount, commonDataEnd, commonZeroEnd)}` +
+      `memcpy(MEM+b->dataBase,segment0,${dataBlob.length}u);memcpy(MEM+b->nameBase,segment1,${namesBlob.length}u);` +
+      `for(u32 k=0;k<${appCount}u;k++){*(u32*)(MEM+b->recordsBase+k*8u)=b->fnBase+k;*(u32*)(MEM+b->recordsBase+k*8u+4u)=0u;}` +
+      `${appRelocationLines(relocs, meta, appUnitSet, commonDataEnd, commonZeroEnd)}${initializer}();}\n` +
+      `__attribute__((visibility("default"))) const SproutAppV1* sprout_app_v1(void) {static const SproutAppV1 app={${SPROUT_APP_VERSION},sizeof(app),${SPROUT_APP_LAYOUT_CONTRACT},"${abi}",${appCount},${zeroSize},${dataBlob.length},${namesBlob.length},app_tail_fnflags,app_tail_fnneeds_coro,app_tail_fnlen,app_tail_fnname,app_tail_thunks,porf_invoke,porf_coro_dispatch,porf_coro_frame_bytes,porf_gc_mark_global_roots,porf_gc_mark_global_raw_roots,install};return &app;}\n`;
     const renamedNames = new Set([
       ...HOOKS,
       ...ROOT_FUNCTIONS,
