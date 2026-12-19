@@ -464,7 +464,7 @@ describe("the kit checks its own files", () => {
     const root = scratch();
     write(join(root, "compile"), "#!/usr/bin/env bun\n");
     write(join(root, "build/a21/compile-app.ts"), "export {};\n");
-    write(join(root, "generation/manifest.json"), '{"abi":"x"}\n');
+    write(join(root, "generation/manifest.json"), '{"abi":"' + "a".repeat(64) + '"}\n');
     write(join(root, "generation/app-0/shared-prelude.js"), "// prelude\n");
     write(join(root, "runtime/wrap.ts"), "export function wrapNativeFetchHandler() { return \"\"; }\n");
     write(join(root, "runtime/bundle.ts"), "export async function bundleHandler() { return { code: \"\" }; }\n");
@@ -483,6 +483,45 @@ describe("the kit checks its own files", () => {
   test("an untouched kit passes", () => {
     const manifest = checkKit(fakeKit());
     expect(manifest.version).toBe("2026.12.22");
+  });
+
+  test("the optional design 069 provenance fields (buildId, layoutContract, compileIdentity) are validated and carried", () => {
+    const root = fakeKit();
+    const m = JSON.parse(readFileSync(join(root, "manifest.json"), "utf8"));
+    const provenance = { buildId: "b".repeat(64), layoutContract: "sprout-app-v2", compileIdentity: "c".repeat(64) };
+    write(join(root, "manifest.json"), JSON.stringify({ ...m, ...provenance }));
+    expect(checkKit(root)).toMatchObject(provenance);
+    for (const [bad, reason] of [
+      [{ buildId: "not-a-sha" }, /buildId is not a SHA-256/],
+      [{ buildId: "B".repeat(64) }, /buildId is not a SHA-256/],
+      [{ layoutContract: "" }, /layoutContract is not a non-empty string/],
+      [{ layoutContract: 5 }, /layoutContract is not a non-empty string/],
+      [{ compileIdentity: "xyz" }, /compileIdentity is not a SHA-256/],
+    ] as const) {
+      const r = fakeKit();
+      const base = JSON.parse(readFileSync(join(r, "manifest.json"), "utf8"));
+      write(join(r, "manifest.json"), JSON.stringify({ ...base, ...bad }));
+      const error = refusal(() => checkKit(r));
+      expect(error.refusals[0]!.field).toBe("kit");
+      expect(error.refusals[0]!.reason).toMatch(reason);
+    }
+  });
+
+  test("a generation manifest whose app abi or buildId disagrees with the kit manifest is refused", () => {
+    const root = fakeKit();
+    const m = JSON.parse(readFileSync(join(root, "manifest.json"), "utf8"));
+    const other = '{"abi":"' + "b".repeat(64) + '"}\n';
+    write(join(root, "generation/manifest.json"), other);
+    m.files["generation/manifest.json"] = sha256(other);
+    write(join(root, "manifest.json"), JSON.stringify(m));
+    expect(refusal(() => checkKit(root)).refusals[0]!.reason).toMatch(/generation\/manifest\.json is for app abi bbbbbbbb/);
+    const r2 = fakeKit();
+    const m2 = JSON.parse(readFileSync(join(r2, "manifest.json"), "utf8"));
+    const gen = '{"abi":"' + "a".repeat(64) + '","buildId":"' + "d".repeat(64) + '"}\n';
+    write(join(r2, "generation/manifest.json"), gen);
+    m2.files["generation/manifest.json"] = sha256(gen);
+    write(join(r2, "manifest.json"), JSON.stringify({ ...m2, buildId: "b".repeat(64) }));
+    expect(refusal(() => checkKit(r2)).refusals[0]!.reason).toMatch(/buildId does not match the kit manifest/);
   });
 
   test("a later release of the same day (YYYY.MM.DD.N) passes; .0, leading zeros and letters are refused", () => {
@@ -651,7 +690,7 @@ describe("the compile's exit codes", () => {
     const source = readFileSync(join(import.meta.dir, "../kit/compile.ts"));
     writeFileSync(join(root, "compile"), source);
     write(join(root, "build/a21/compile-app.ts"), "export {};\n");
-    write(join(root, "generation/manifest.json"), '{"abi":"x"}\n');
+    write(join(root, "generation/manifest.json"), '{"abi":"' + "a".repeat(64) + '"}\n');
     write(join(root, "generation/app-0/shared-prelude.js"), "// prelude\n");
     write(join(root, "runtime/wrap.ts"), "export function wrapNativeFetchHandler() { return \"\"; }\n");
     write(join(root, "runtime/bundle.ts"), "export async function bundleHandler() { return { code: \"\" }; }\n");

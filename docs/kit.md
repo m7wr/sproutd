@@ -140,7 +140,7 @@ default is `<kit>/.zig/`, so the kit must be writable unless `--cache` is given.
 
 ```
 sproutd-kit-<version>/
-  manifest.json      { version, abi, generationDigests, runtime, hostTargets, files: { path: sha256 } }
+  manifest.json      { version, abi, buildId?, layoutContract?, target, compileIdentity, generationDigests, runtime, hostTargets, files: { path: sha256 } }
   compile            the entry (kit/compile.ts; run it with bun)
   LICENSE, NOTICE    how the kit may be copied: sproutd's Apache-2.0 text, and the notices of the
                      third-party code inside (Porffor, BearSSL, and the runtime files from the
@@ -212,7 +212,14 @@ across hosts depends on the toolchains and is not claimed.
 {
   "version": "2026.12.22",
   "abi": "3e9dad53…",
-  "generationDigests": { "abi": "…", "module-a.so": "…", "libsprout-native.so": "…", "native-host": "…" },
+  "buildId": "7a1c9f02…",
+  "layoutContract": "…",
+  "target": "x86_64-linux-gnu.2.31",
+  "compileIdentity": "b41e0c77…",
+  "generationDigests": {
+    "abi": "…", "buildId": "…", "layoutContract": "…",
+    "module-a.so": "…", "libsprout-native.so": "…", "native-host": "…"
+  },
   "runtime": "bun>=1.3",
   "hostTargets": ["linux-x64", "linux-arm64", "macos-arm64", "macos-x64"],
   "files": { "compile": "…", "generation/manifest.json": "…" }
@@ -221,9 +228,40 @@ across hosts depends on the toolchains and is not claimed.
 
 `abi` and `generationDigests` are the generation's four digests from the
 release's `inputs/expected.json`; a module compiled by this kit loads on a daemon
-with the same ABI and no other. `compile` checks every hash in `files` before it
-starts and refuses a kit that does not match, so a truncated download or an
-edited file is caught before a compile is spent.
+with the same app ABI and no other. The 8-hex generation tag is the first 8 hex
+digits of `abi`.
+
+Design 069 splits what changed underneath from what app code depends on. `abi`
+is the 64-hex app ABI: Porffor series/commit and `porf.h`, the shared symbol
+declarations and calling convention, the builtin index table, `app-0/interface.json`
+and the `SproutAppV1` layout contract. `buildId` (64 hex) is the build provenance:
+prelude, shared C files, shared data/static ranges, common bases, common function
+count/list and common data/zero/name ends. `buildId` is never compared against
+modules and is never a versions-index tag. `layoutContract` names the
+`SproutAppV1` layout contract version. All three are copied from the generation's
+`manifest.json`; a kit or generation manifest from before design 069 has no
+`buildId` or `layoutContract` and is still accepted, and `generationDigests`
+carries the two provenance fields only when the generation manifest has them, so
+an older `inputs/expected*.json` without them still matches (a pin may add
+`buildId`; the release freeze updates both files together).
+
+`compileIdentity` is the compiler/driver identity of the kit: SHA-256 over the
+sorted `[path, sha256]` pairs of `compile`, `build/**`, `vendor/**`, `runtime/**`
+and `generation/compiler/**`. `scripts/sproutd` keys both the local build cache
+(`project_hash`) and the kit cache directory (`kit-<hash>`, Zig, BearSSL headers,
+admission results) on the kit's `abi` and `compileIdentity` (plus the options
+that shape the module and `BUN_ID` for a non-bundled Bun) rather than the whole
+`manifest.json`. A kit release that changes only the build id therefore reuses
+already-compiled apps and the cache directory; an app ABI or compiler/driver
+change compiles again. A kit manifest without both fields falls back to hashing
+the whole manifest, as before.
+
+`compile` checks every hash in `files` before it starts and refuses a kit that
+does not match, so a truncated download or an edited file is caught before a
+compile is spent. It also refuses malformed `buildId`/`layoutContract`/`compileIdentity`
+fields and a `generation/manifest.json` whose `abi` (or repeated provenance)
+disagrees with the kit manifest; compile diagnostics keep naming the 8-hex app
+ABI.
 
 ## Building the kit
 

@@ -762,6 +762,25 @@ mod tests {
     }
 
     #[test]
+    fn a_build_id_only_generation_change_keeps_the_same_app_abi_variant_and_a_new_app_abi_needs_one() {
+        // Variants and runtime_generation are keyed by the 8-hex app ABI, never by build id: a generation that changes only
+        // the build id (same app ABI "12eb3d78") picks the same variant, while a compiler move (another app ABI) waits for one.
+        let variant = json!({ "12eb3d78": { "sha256": "b".repeat(64), "vid": "b".repeat(16), "ref": null } });
+        let mut v = base();
+        v["module_variants"] = variant;
+        v["runtime_generation"] = json!("12eb3d78");
+        let r = validate(&v).unwrap();
+        assert_eq!(r.module_for(Some("12eb3d78")).unwrap().vid, "b".repeat(16), "same app ABI, any build id: the variant");
+        assert!(r.module_for(Some("3b9a2392")).is_none(), "another app ABI with no variant waits for a rebuild");
+        // A primary module for an older app ABI is never offered to a host of the new app ABI.
+        let mut v2 = base();
+        v2["runtime_generation"] = json!("12eb3d78");
+        let r2 = validate(&v2).unwrap();
+        assert_eq!(r2.module_for(Some("12eb3d78")).unwrap().vid, "a".repeat(16), "its own app ABI runs the primary");
+        assert!(r2.module_for(Some("aaaaaaaa")).is_none(), "a different app ABI does not run the primary");
+    }
+
+    #[test]
     fn the_assets_manifest_ref_is_optional_and_shaped() {
         let mut v = base();
         v.as_object_mut().unwrap().remove("assets_manifest_ref");

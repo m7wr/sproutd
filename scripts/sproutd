@@ -18,8 +18,8 @@
 # A compiled project keeps its build in PROJECT/.sproutboat/build/sproutd/ (module.so, build.json, source.sha256, the
 # hash of the source it was compiled from, and inputs when the app imports files from outside its folder), where the daemon looks for it and watches it. Builds are also kept by that
 # hash in ${XDG_CACHE_HOME:-~/.cache}/sproutd/apps/, so a start with unchanged source compiles nothing. The hash covers the
-# kit, the wrangler file, every file of the project, every file it imports from outside its folder (see source_hash) and what else shapes the module: SPROUTD_LINK_OPT,
-# SPROUTD_TARGET, SPROUTD_LINK_SPLIT_KB, and the Bun when it is not sproutd's own.
+# kit's app ABI and compiler/driver identity (a kit from before those manifest fields: its whole manifest), the wrangler file, every file of the project, every file it imports from outside its folder (see source_hash) and what else shapes the module: SPROUTD_LINK_OPT,
+# SPROUTD_TARGET, SPROUTD_LINK_SPLIT_KB, and the Bun when it is not sproutd's own. A release that changes only the build id reuses a build.
 #
 # SPROUTD_LINK_OPT=release|dev: how the app module is linked. release (the default) is -O3. dev is -O0 without UBSan:
 # serve --watch sets it, for a faster rebuild after each save (the module is larger and slower, and recurses less deep).
@@ -32,7 +32,7 @@ set -eu
 
 COMPAT_URL=https://github.com/sproutboat/sproutd/blob/main/COMPATIBILITY.md
 BUN_MIN=1.4.5
-HASH_FORMAT=3
+HASH_FORMAT=4
 
 say() { printf '%s\n' "$*" >&2; }
 # Output is quiet, as workerd's is: serve prints a line per compiled app, and errors. --verbose (or SPROUTD_VERBOSE=1) also prints the compile
@@ -101,7 +101,8 @@ wrangler_of() {
   else echo "$1/wrangler.toml"; fi
 }
 
-# The hash a build is kept under: the kit (its manifest names every kit file by SHA-256), which wrangler file the build is
+# The hash a build is kept under: the kit's app ABI and compiler/driver identity (kit_identity; a kit from before those
+# manifest fields uses its whole manifest, as before), which wrangler file the build is
 # for, what else shapes the module (the link level, SPROUTD_TARGET, SPROUTD_LINK_SPLIT_KB, SPROUTD_ZIG when set, and the
 # Bun when it is not sproutd's own), and every file of the project by path and content (symlinks followed: a linked-in
 # source is source), except what the daemon reads at serve time or writes itself (.dev.vars, secrets.env, .wrangler/,
@@ -113,6 +114,19 @@ wrangler_of() {
 # xargs runs a command, not a function: the hashing tool by name ("shasum -a 256" is a command and its arguments, so it
 # is split on purpose below).
 if command -v sha256sum >/dev/null 2>&1; then sha_files_cmd=sha256sum; else sha_files_cmd="shasum -a 256"; fi
+# kit_identity KIT: the build-cache identity of a compile kit: its 64-hex app ABI (manifest "abi") and its compileIdentity (the
+# compiler/driver files of the kit), or the whole manifest's SHA-256 for a kit from before those fields. A release that changes
+# only its build id (same app ABI, same compiler/driver) has the same identity, so the local build cache and the kit's own cache
+# directory (Zig, BearSSL headers, admission results) are reused (design 069, docs/kit.md).
+kit_identity() {
+  ka=$(sed -n 's/.*"abi"[[:space:]]*:[[:space:]]*"\([0-9a-f]\{64\}\)".*/\1/p' "$1/manifest.json" | head -n 1)
+  kd=$(sed -n 's/.*"compileIdentity"[[:space:]]*:[[:space:]]*"\([0-9a-f]\{64\}\)".*/\1/p' "$1/manifest.json" | head -n 1)
+  if [ -n "$ka" ] && [ -n "$kd" ]; then
+    printf 'abi %s\ndriver %s\n' "$ka" "$kd"
+  else
+    printf 'kit %s\n' "$(sha_in < "$1/manifest.json")"
+  fi
+}
 # shellcheck disable=SC2086
 project_hash() {
   dir=$1 kit=$2 wrangler=$3
@@ -144,7 +158,7 @@ EOF
   fi
   {
     printf 'sproutd-build %s\n' "$HASH_FORMAT"
-    printf 'kit %s\n' "$(sha_in < "$kit/manifest.json")"
+    kit_identity "$kit"
     printf 'wrangler %s\n' "$(basename "$wrangler")"
     printf 'link %s\n' "${SPROUTD_LINK_OPT:-release}"
     printf 'target %s\n' "${SPROUTD_TARGET:-}"
@@ -335,9 +349,10 @@ compile_to_cache() {
   trap 'exit 130' INT TERM HUP
   vsay "sproutd: compiling $name ..."
   t0=$(date +%s)
-  # The kit's own cache (the pinned Zig, BearSSL headers, admission results) lives beside the builds, per kit, so a
-  # re-run of the installer (which replaces the kit directory) does not download Zig again.
-  kitcache=$(cache_root)/kit-$(sha_in < "$KIT/manifest.json" | cut -c1-16)
+  # The kit's own cache (the pinned Zig, BearSSL headers, admission results) lives beside the builds, per kit identity, so a
+  # re-run of the installer (which replaces the kit directory) does not download Zig again, and a build-id-only kit release
+  # reuses it.
+  kitcache=$(cache_root)/kit-$(kit_identity "$KIT" | sha_in | cut -c1-16)
   if "$BUN" "$KIT/compile" --wrangler "$wrangler" --out "$work/out" --cache "$kitcache" > "$work/stdout" 2> "$work/stderr"; then
     # The kit's notes (a raised compatibility_date, and the like) are printed on success with --verbose.
     if verbose && [ -s "$work/stderr" ]; then sed 's/^/  /' "$work/stderr" >&2; fi

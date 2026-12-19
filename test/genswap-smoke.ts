@@ -3,6 +3,9 @@
 // version before its first request. Steady load (fresh and keep-alive connections) runs across the swap, and across the
 // swap back (the rollback). Linux, no root (path routing, no per-app uids), Bun TypeScript.
 //
+// The swap tags and compares the first 8 hex of each generation's app ABI (`manifest.json` "abi"); `buildId` is reported as
+// provenance only. A same-app-ABI/different-build-id handover runs old modules unchanged and belongs to the old-module gate (#554).
+//
 //   bun test/genswap-smoke.ts A_GENERATION B_GENERATION HELLO_A.so HELLO_B.so [--apps N] [--seconds S] [--rps R] [--stage admin|offline] [--no-reverse] [--cgroup]
 //
 //   --cgroup          `cgroup on`, each daemon in its own delegated scope (systemd-run --user --scope -p Delegate=yes), as two units of the Cloud's
@@ -32,6 +35,7 @@ const appCount = Number(flag("--apps", "1")), seconds = Number(flag("--seconds",
 const stageMode = flag("--stage", "admin"), reverse = !argv.includes("--no-reverse"), cgroup = argv.includes("--cgroup");
 for (const p of [join(genA, "native-host/native-host"), join(genB, "native-host/native-host"), moduleA, moduleB]) if (!existsSync(p)) { console.error(`missing ${p}`); process.exit(2); }
 const abiOf = (gen: string) => (JSON.parse(readFileSync(join(gen, "manifest.json"), "utf8")).abi as string).slice(0, 8);
+const buildIdOf = (gen: string) => (JSON.parse(readFileSync(join(gen, "manifest.json"), "utf8")).buildId as string | undefined) ?? null;
 const [abiA, abiB] = [abiOf(genA), abiOf(genB)];
 type AppDef = { id: string; a: string; b: string; expect: number };
 const appDefs: AppDef[] = Array.from({ length: appCount }, (_, i) => ({ id: appCount === 1 ? "hello" : `hello${i}`, a: moduleA, b: moduleB, expect: 200 }));
@@ -97,7 +101,7 @@ const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catc
 mkdirSync(scratch, { recursive: true });
 const port = 20000 + Math.floor(Math.random() * 12000);
 const socket = join(scratch, "admin.sock"), conf = join(scratch, "sproutd.conf");
-const results: Record<string, unknown> = { abiA, abiB, apps: appDefs.length, rps, seconds, stage: stageMode };
+const results: Record<string, unknown> = { abiA, abiB, buildIdA: buildIdOf(genA), buildIdB: buildIdOf(genB), apps: appDefs.length, rps, seconds, stage: stageMode };
 try {
   // 1. daemon A serves the app.
   const a = await start(genA, conf, "a");

@@ -128,6 +128,7 @@ first report. The counters' names are additive-only.
     versions of 1,000 apps is about 41 GiB; 10 is about 4 GiB.
 - **Commands.**
   - `versions ID` returns `ok [{"id":VID,"uploadedAt":MS,"secrets":PATH|null,"abi":HEX8|null,"active":BOOL,"percent":N,"rolledBackAt":MS|null}, ...]`, newest first.
+    `abi` is the 8-hex tag: the first 8 hex digits of the generation's 64-hex app ABI (`manifest.json` `"abi"`), never the build id.
   - `rollback ID [VID]` returns `ok rolled back ID to VID`. It redeploys the stored module
     through the normal blue/green path, so no request is dropped. With no VID it goes to the
     version before the active one, like `wrangler rollback`.
@@ -246,6 +247,23 @@ when it starts.
   everywhere (the generation ABI). Neither present: the ABI is unknown and everything below is
   off, as before. It is on the start line (`{"port":...,"abi":"3b9a2392"}`), in `abi` (admin verb: `ok abi 3b9a2392` or
   `ok abi unknown`) and on stderr at boot. `list` is unchanged (its parsers match `ok N`).
+- **App ABI and build id (design 069).** The generation manifest keeps the literal key `"abi"` as the 64-hex **app ABI**
+  (what app code depends on: Porffor series and `porf.h`, shared symbol declarations and calling convention, builtin index
+  table, `app-0/interface.json`, the `SproutAppV1` layout and its layout contract version). It adds `"buildId"` (64 hex:
+  prelude, shared C files and shared data/static ranges, common bases, common function count/list and ranges) and
+  `"layoutContract"` (the `SproutAppV1` layout contract version). The host, versions index, admin `abi`, staging and rollback,
+  the Rust agent's `host_abi`/`module_variants`/`secrets_to_keep` and the Cloud's artifact tags use the first 8 hex of
+  `"abi"` only. `buildId` is provenance: never compared against modules, never a tag, never part of staging, pruning,
+  rollback or split decisions; it is read only by kit/build checks and reported by `genswap-smoke`. A host from before
+  design 069 still finds `"abi"` in a new manifest; a new host on an old manifest without `buildId`/`layoutContract` treats
+  them as unknown. Modules from a different app ABI are still rejected at worker init (`app ABI rejected`). The first 069
+  generation changes `SproutAppV1` and the interface, so it is one last forced recompile; a later release that changes only
+  the build id keeps the app ABI and serves stored modules unchanged once the old-module gate passes.
+- **Frozen Cloud and local toolchains.** Cloud builders frozen on Bun 1.4.5 and packages `0445b7f` cannot compile modules
+  for a new app ABI until an owner-gated Cloud toolchain update; Cloud is unchanged by this release, so plan rollback or a
+  later Cloud pin for any generation move. For local builds, `scripts/sproutd` keys its build cache and kit cache on the
+  kit's app ABI and compiler/driver identity (`docs/kit.md`), so a build-id-only kit release reuses compiled apps, while a
+  matching kit/CLI toolchain is still needed to compile for a new app ABI.
 - **Stage.** `deploy ID /MODULE [/SECRETS] [abi=HEX]`. With an `abi=` that differs from the daemon's, the module is stored as a
   version tagged with it, no worker starts, and the reply is `ok staged VID abi=X`; the app keeps serving its active version and
   its triggers are untouched. The app must exist (deploy it for this generation first) and `versions-keep` must not be 0. With
@@ -267,7 +285,9 @@ when it starts.
   `abi X: N apps activated into it, M with no version for it, T ms in activation` closes the pass. A split from before the restart
   ends if its canary is for another ABI.
 - **Retention.** `versions-keep` never deletes the newest version of each of up to two other ABIs (the staged payload of the
-  next swap, the rollback of the last one), even beyond N, while the daemon's ABI is known.
+  next swap, the rollback of the last one), even beyond N, while the daemon's ABI is known. These ABIs are app ABI tags:
+  two releases with the same app ABI and different build ids share one tag, so a build-id-only release stages and activates
+  the same stored version, and its rollback target is the previous version of the same app ABI.
 - **The swap.** (1) Stage every app's module for the next ABI (`deploy ... abi=NEXT`, or `native-host stage` for a daemon without
   tags). (2) Start the new daemon on the same config and state with the next generation's runtime (`handover` takes the
   listeners, section 3); it activates, wakes apps lazily (`boot lazy`) or starts them (eager), then serves. (3) The old daemon

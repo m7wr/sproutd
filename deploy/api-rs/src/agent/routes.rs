@@ -1,5 +1,6 @@
 //! The record verbs (AGENT.md section 2): `/v1/apps/<id>`, `/v1/modules/<sha256>`, `/v1/snapshot`, `/v1/reconcile`.
 
+use super::stage::is_abi_tag;
 use super::{error_text, valid_app_id, Pass};
 use crate::assets::{self, MAX_BLOB_BYTES, MAX_MANIFEST_BYTES, MAX_MISSING_LISTED, MAX_MISSING_QUERY};
 use crate::body::Body;
@@ -306,10 +307,7 @@ impl Adapter {
     async fn stage_route(&self, ctx: &mut Ctx) -> Result<Response<Body>> {
         let body = ctx.bytes().await?;
         let value: Value = serde_json::from_slice(&body).map_err(|_| invalid("body is not JSON", ""))?;
-        let abi = value
-            .get("abi")
-            .and_then(Value::as_str)
-            .filter(|a| a.len() == 8 && a.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)));
+        let abi = value.get("abi").and_then(Value::as_str).filter(|a| is_abi_tag(a));
         let Some(abi) = abi else { return Err(invalid("abi must be 8 lowercase hex digits", "abi")) };
         let dry_run = value.get("dry_run").and_then(Value::as_bool).unwrap_or(false);
         Ok(json_response(200, &self.stage_all(abi, dry_run).await?))

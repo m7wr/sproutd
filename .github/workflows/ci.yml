@@ -218,6 +218,8 @@ jobs:
         run: c++ -std=c++17 -Wall -Wextra -Werror -o "$RUNNER_TEMP/config-dropin-test" test/config-dropin-test.cpp && "$RUNNER_TEMP/config-dropin-test"
       - name: "C++ test: state root permissions"
         run: c++ -std=c++17 -Wall -Wextra -Werror -o "$RUNNER_TEMP/state-root-test" test/state-root-test.cpp && "$RUNNER_TEMP/state-root-test"
+      - name: "C++ test: manifest app ABI vs build id"
+        run: c++ -std=c++17 -Wall -Wextra -Werror -o "$RUNNER_TEMP/manifest-abi-test" test/manifest-abi-test.cpp && "$RUNNER_TEMP/manifest-abi-test"
       - name: "C++ test: store gate client"
         run: c++ -std=c++17 -Wall -Wextra -Werror -o "$RUNNER_TEMP/gate-client-test" test/gate-client-test.cpp && "$RUNNER_TEMP/gate-client-test"
       - name: "C++ test: not-owner answer"

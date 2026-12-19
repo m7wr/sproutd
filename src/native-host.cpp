@@ -17,6 +17,7 @@
 #include "listen-probe.h"
 #include "app-ports.h"
 #include "state-root.h"
+#include "manifest-abi.h"
 // The quotas' shared maths is not in the open tree (it leaves with the quota helper); only the slot count is used here.
 #if __has_include("quota-common.h")
 #include "quota-common.h"
@@ -1561,7 +1562,8 @@ static std::string log_window_reply(const std::string& state,size_t lines,long l
 // 0644: the app's uid reads its module; Landlock still limits it to that one file) before its
 // worker loads it, so a module rewritten at its source path changes no stored version.
 // STATE/ID.versions/index has one line per version, oldest first: VID UPLOADED_MS SECRETS|- ABI|-.
-// ABI (plan 002): the generation the module was built for, 8 lowercase hex, or - when unknown (a line
+// ABI (plan 002): the app ABI the module was built for, the first 8 lowercase hex of the generation manifest's
+// `"abi"` (design 069: `"buildId"` is provenance and is never stored or compared here), or - when unknown (a line
 // of three fields, written before tags, reads as -). `versions-keep N` (default 10) keeps the newest N
 // and any in use, and the newest version of up to two other ABIs (the swap's payload and its rollback);
 // 0 stores nothing.
@@ -1569,23 +1571,16 @@ static long versions_keep=10;
 // `bad`: when the daemon rolled this version back by itself (design 023): the 5th field of its index line, `rolledback:MS`. A version marked so
 // is never the default target of a rollback, and the agent does not deploy it again; deploying it by hand clears the mark.
 struct Version {std::string id;long long uploaded=0;std::string secrets,abi;long long bad=0;};
-// The ABI this daemon's generation was built as (the `abi` config line, else the generation's manifest.json):
+// The app ABI this daemon's generation was built as (the `abi` config line, else `abi` in the generation's manifest.json; the
+// manifest's `buildId` is build provenance and never enters here):
 // "" when unknown, and then none of plan 002's behaviour applies. Always the first 8 hex digits, as the Cloud writes it.
 static std::string daemon_abi;
-static std::string abi_normalize(std::string text){
-  if(text.size()<8 || text.size()>64)return "";
-  for(char& c:text){if(!isxdigit((unsigned char)c))return "";c=(char)tolower((unsigned char)c);}
-  return text.substr(0,8);
-}
 // `abi` of DIR/../manifest.json (DIR is the config's `runtime`, generation/native-host), "" when there is none.
+// `buildId` and `layoutContract` are provenance: the key stays `"abi"` so both old and new manifests agree (src/manifest-abi.h).
 static std::string manifest_abi(const std::string& runtime){
   FILE* f=fopen((runtime+"/../manifest.json").c_str(),"r");if(!f)return "";
   std::string text;char buffer[4096];size_t n;while((n=fread(buffer,1,sizeof(buffer),f))>0 && text.size()<(1u<<20))text.append(buffer,n);fclose(f);
-  size_t at=text.find("\"abi\"");if(at==std::string::npos)return "";
-  at=text.find(':',at);if(at==std::string::npos)return "";
-  at=text.find('"',at);if(at==std::string::npos)return "";
-  size_t end=text.find('"',at+1);if(end==std::string::npos)return "";
-  return abi_normalize(text.substr(at+1,end-at-1));
+  return manifest_abi_text(text);
 }
 static std::string versions_dir(const std::string& id){return state_root+"/"+id+".versions";}
 static std::string version_module(const std::string& id,const std::string& vid){return versions_dir(id)+"/"+vid+".so";}
@@ -1643,7 +1638,7 @@ static std::string store_version(const std::string& id,const std::string& source
   if(list.empty() || list.back().id!=vid || list.back().secrets!=secrets)list.push_back({vid,(long long)epoch_ms(),secrets,abi});
   else{if(!abi.empty())list.back().abi=abi;list.back().bad=0;}  // the same module again: it learns its tag, and a deploy by hand clears a rollback mark
   // Prune: the newest versions_keep distinct ids, any in use, and (plan 002) the newest version of each of up to two ABIs
-  // other than this daemon's: the next generation's staged module and the previous generation's rollback.
+  // other than this daemon's (8-hex app ABI tags; a build-id-only release shares the tag): the next generation's staged module and the previous generation's rollback.
   std::vector<std::string> other;std::vector<std::string> protect;
   if(!daemon_abi.empty())for(auto it=list.rbegin();it!=list.rend() && other.size()<2;++it)
     if(!it->abi.empty() && it->abi!=daemon_abi && std::find(other.begin(),other.end(),it->abi)==other.end()){other.push_back(it->abi);protect.push_back(it->id);}

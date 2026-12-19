@@ -1410,6 +1410,20 @@ mod tests {
     }
 
     #[test]
+    fn a_build_id_only_generation_change_keeps_the_same_abi_tag_and_the_same_rollback_target() {
+        // Versions carry the 8-hex app ABI tag only; a release that changes the build id (prelude/shared C) keeps that tag.
+        // The older version from the previous build id is still the rollback target, and a version for another app ABI is not.
+        let mut versions = [entry("b", "/s/2.env", true), entry("a", "/s/1.env", false), entry("a", "/s/0.env", false)];
+        versions[0]["abi"] = json!("aaaaaaaa");
+        versions[1]["abi"] = json!("aaaaaaaa");
+        versions[2]["abi"] = json!("bbbbbbbb");
+        assert_eq!(keep(&versions, Some("aaaaaaaa")), ["/s/1.env", "/s/2.env"]);
+        // The same list seen by a host of another app ABI (a compiler move): neither older version is loadable, so only the
+        // active secrets stay.
+        assert_eq!(keep(&versions, Some("cccccccc")), ["/s/2.env"]);
+    }
+
+    #[test]
     fn a_running_splits_secrets_stay_and_nothing_is_wiped_without_an_active_version() {
         let mut split = [entry("b", "/s/2.env", true), entry("c", "/s/3.env", false), entry("b", "/s/1.env", false)];
         split[0]["percent"] = json!(80);
