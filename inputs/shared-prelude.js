@@ -3399,11 +3399,15 @@ if (Response.redirect == null) {
 }
 
 // #59: caches.default / caches.open(name) over the broker's cache.* ops (key on method+URL, no Vary yet).
-// Deliberately NOT async: #168 found coroutine-state corruption from nested `async function` calls accumulating
-// across requests. `await` on a non-promise still resolves at once, so callers read it like the spec version.
+// A promise from 2099-01-01, as in workerd; the plain value before it (#168 is why there is no `async function`).
+function __sbMaybePromise(value) {
+  return __sbCompatDate() >= "2099-01-01" ? Promise.resolve(value) : value;
+}
 if (globalThis.caches == null) {
   function __sbCacheKey(request) {
-    return "GET " + (__sbIsStr(request) ? request : request.url);
+    // match/delete take any request, so key on its method: a non-GET must not hit a GET entry.
+    const method = __sbIsStr(request) ? "GET" : request.method;
+    return method + " " + (__sbIsStr(request) ? request : request.url);
   }
   class __SproutboatCache {
     constructor(name) {
@@ -3411,12 +3415,14 @@ if (globalThis.caches == null) {
     }
     match(request) {
       const r = __sbRpc("cache.match", { name: this._name, key: __sbCacheKey(request) });
-      if (!r.found) return undefined;
-      return new Response(r.body, { status: r.status, headers: r.headers });
+      return __sbMaybePromise(r.found ? new Response(r.body, { status: r.status, headers: r.headers }) : undefined);
     }
     put(request, response) {
+      // workerd rejects with a promise (the example's ctx.waitUntil gets a rejected task), it does not throw synchronously:
+      // a sync throw inside fetch() turns the answer into a 500 instead of the origin's 405. A GET put stays synchronous
+      // before the runtime's promise compatibility date.
       const method = __sbIsStr(request) ? "GET" : request.method;
-      if (method !== "GET") throw new TypeError("Cache.put: request method must be GET");
+      if (method !== "GET") return Promise.reject(new TypeError("Cannot cache response to non-GET request."));
       const headers = {};
       response.headers.forEach((value, name) => {
         headers[name] = value;
@@ -3431,11 +3437,10 @@ if (globalThis.caches == null) {
       // A streamed body (a large blob-backed asset from env.ASSETS) reads as a Promise of the text: store it once it has
       // arrived (a Promise in the RPC would be JSON-serialized as {}). Every other body is a string, stored at once.
       const text = __sbRawBodyText(response);
-      if (text instanceof Promise) return text.then(store);
-      return store(text);
+      return __sbMaybePromise(text instanceof Promise ? text.then(store) : store(text));
     }
     delete(request) {
-      return !!__sbRpc("cache.delete", { name: this._name, key: __sbCacheKey(request) }).deleted;
+      return __sbMaybePromise(!!__sbRpc("cache.delete", { name: this._name, key: __sbCacheKey(request) }).deleted);
     }
   }
   const __sbCacheInstances = new Map();
@@ -3448,7 +3453,7 @@ if (globalThis.caches == null) {
         instance = new __SproutboatCache(key);
         __sbCacheInstances.set(key, instance);
       }
-      return instance;
+      return __sbMaybePromise(instance);
     },
   };
 }
@@ -3678,10 +3683,15 @@ __sbDefineURLAccessor("password", function () {
 if (globalThis.crypto == null) globalThis.crypto = {};
 if (globalThis.crypto.getRandomValues == null) {
   // Every byte of the view, as WebCrypto fills it: a Uint32Array gets 4 random bytes per element.
-  // Only integer views are accepted (a Float32Array or a DataView throws TypeMismatchError), and one
-  // call may ask for at most 65536 bytes.
+  // Non-views (plain Array, null, number) throw TypeError (Bun 1.5); DataView/float views are views
+  // but not integer-type and throw TypeMismatchError. One call may ask for at most 65536 bytes.
   globalThis.crypto.getRandomValues = function (view) {
-    const integer = ArrayBuffer.isView(view) && !(view instanceof DataView) && !(view instanceof Float32Array) && !(view instanceof Float64Array);
+    if (!ArrayBuffer.isView(view)) {
+      const e = new Error("crypto.getRandomValues: argument must be an ArrayBufferView");
+      e.name = "TypeError";
+      throw e;
+    }
+    const integer = !(view instanceof DataView) && !(view instanceof Float32Array) && !(view instanceof Float64Array);
     if (!integer) {
       const e = new Error("The data argument must be an integer-type TypedArray");
       e.name = "TypeMismatchError";
@@ -6382,6 +6392,7 @@ Porffor.c`
 #include <sys/time.h>
 #include <time.h>
 #include <pthread.h>
+#include <signal.h>
 #include <bearssl.h>
 
 // sqlite3 is linked in via SB_EXTRA_LINK (see patch-porffor.ts). Declared here
@@ -11042,12 +11053,16 @@ static char* sb_error_json(const char* prefix, const char* detail) {
   return out.p;
 }
 
+// The socket of the async request this thread runs, for sb_async_cancel (ASYNC block). Both are no-ops on any thread that runs no async job.
+static void sb_job_fd(int fd);
+static void sb_job_close(int fd);
 static char* sb_http_plain(const char* host, int port, const char* path, const char* method,
                            const char* headers, const char* body, size_t body_len) {
   char refused[512] = "";
   sb_svc_ticket[0] = 0;
   int fd = sb_tcp_connect(host, port, refused, sizeof(refused));
   if (fd < 0) return refused[0] ? sb_error_json(refused, 0) : sb_error_json("could not connect to ", host);
+  sb_job_fd(fd);
 
   // A service-binding call: the ticket the host minted for it goes first among the headers.
   sb_buf tagged = { 0, 0, 0 };
@@ -11082,7 +11097,7 @@ static char* sb_http_plain(const char* host, int port, const char* path, const c
     if (n < 0 && errno == EINTR) continue;
     break;
   }
-  close(fd);
+  sb_job_close(fd);
   if (too_big) { free(raw.p); return sb_error_json("response exceeds SB_FETCH_MAX_BYTES from ", host); }
   char* out = sb_parse_response(&raw);
   free(raw.p);
@@ -11249,12 +11264,13 @@ static char* sb_https(const char* host, int port, const char* path, const char* 
   char refused[512] = "";
   int fd = sb_tcp_connect(host, port, refused, sizeof(refused));
   if (fd < 0) return refused[0] ? sb_error_json(refused, 0) : sb_error_json("could not connect to ", host);
+  sb_job_fd(fd);
 
   br_ssl_client_context* sc = (br_ssl_client_context*)malloc(sizeof(br_ssl_client_context));
   br_x509_minimal_context* xc = (br_x509_minimal_context*)malloc(sizeof(br_x509_minimal_context));
   unsigned char* iobuf = (unsigned char*)malloc(BR_SSL_BUFSIZE_BIDI);
   if (!sc || !xc || !iobuf) {
-    free(sc); free(xc); free(iobuf); close(fd);
+    free(sc); free(xc); free(iobuf); sb_job_close(fd);
     return sb_error_json("out of memory setting up TLS for ", host);
   }
   br_sslio_context ioc;
@@ -11271,7 +11287,7 @@ static char* sb_https(const char* host, int port, const char* path, const char* 
   if (wrote != 0) {
     char detail[96];
     snprintf(detail, sizeof(detail), "%s (tls error %d)", host, br_ssl_engine_last_error(&sc->eng));
-    free(sc); free(xc); free(iobuf); close(fd);
+    free(sc); free(xc); free(iobuf); sb_job_close(fd);
     return sb_error_json("TLS handshake failed for ", detail);
   }
   br_sslio_flush(&ioc);
@@ -11285,7 +11301,7 @@ static char* sb_https(const char* host, int port, const char* path, const char* 
   }
   int err = br_ssl_engine_last_error(&sc->eng);
   free(sc); free(xc); free(iobuf);
-  close(fd);
+  sb_job_close(fd);
   if (too_big) { free(raw.p); return sb_error_json("response exceeds SB_FETCH_MAX_BYTES from ", host); }
 
   // BR_ERR_IO here means the peer closed without close_notify, which is what
@@ -11336,13 +11352,18 @@ typedef struct sb_async_job {
   int port, tls;
   char *host, *path, *method, *headers, *body, *out;
   size_t body_len;
+  // Cancellation (the caller's AbortSignal fired): fd is the socket while the thread owns one (-1 otherwise), cancelled is set by sb_async_cancel.
+  // Both change under sb_async_lock only. active links the jobs a thread is running.
+  int fd, cancelled;
+  struct sb_async_job* active;
 } sb_async_job;
 // sproutd runs one host per sprout among hundreds, so a few threads each; a standalone binary is the
 // only process of its app, and workerd lets one request hold 50 subrequests.
 #define SB_ASYNC_THREADS 8
 #define SB_ASYNC_THREADS_STANDALONE 32
 static pthread_mutex_t sb_async_lock = PTHREAD_MUTEX_INITIALIZER;
-static sb_async_job *sb_async_queue = 0, *sb_async_queue_tail = 0, *sb_async_done = 0, *sb_async_current = 0;
+static sb_async_job *sb_async_queue = 0, *sb_async_queue_tail = 0, *sb_async_done = 0, *sb_async_current = 0, *sb_async_active = 0;
+static __thread sb_async_job* sb_cur_job = 0;
 static int sb_async_pipe[2] = { -1, -1 };
 static int sb_async_threads = 0;
 // The standalone server's way back onto its loop (uWS defer, patchAsyncWaker); set by sb_async_set_waker.
@@ -11375,17 +11396,63 @@ static void sb_async_finish_locked(sb_async_job* j) {
   // uWS's defer is thread-safe and never takes sb_async_lock, so calling it here cannot deadlock.
   if (sb_wsc_waker) sb_wsc_waker();
 }
+// The socket this thread's job holds. A job cancelled before its connect finished is shut down here, the moment it has one.
+static void sb_job_fd(int fd) {
+  sb_async_job* j = sb_cur_job;
+  if (!j) return;
+  pthread_mutex_lock(&sb_async_lock);
+  j->fd = fd;
+  if (j->cancelled) shutdown(fd, SHUT_RDWR);
+  pthread_mutex_unlock(&sb_async_lock);
+}
+// Forget the fd under the lock BEFORE closing it: a cancel never shuts a descriptor number this job no longer owns (another thread may reuse it).
+static void sb_job_close(int fd) {
+  sb_async_job* j = sb_cur_job;
+  if (j) {
+    pthread_mutex_lock(&sb_async_lock);
+    if (j->fd == fd) j->fd = -1;
+    pthread_mutex_unlock(&sb_async_lock);
+  }
+  close(fd);
+}
+// The caller gave up on request id (its AbortSignal fired). A queued job never starts its request; a running one has its socket shut down, which
+// wakes the blocked read, write or TLS record with an error, so the thread frees at once and the upstream sees the connection close. The reply, if any, is
+// dropped like any reply whose timer was cleared. A request that already finished (waiting in the done list) is past help.
+void sb_async_cancel(u32 id) {
+  pthread_mutex_lock(&sb_async_lock);
+  for (sb_async_job* j = sb_async_queue; j; j = j->next) if (j->id == id) j->cancelled = 1;
+  for (sb_async_job* j = sb_async_active; j; j = j->active) {
+    if (j->id != id) continue;
+    j->cancelled = 1;
+    if (j->fd >= 0) shutdown(j->fd, SHUT_RDWR);
+  }
+  pthread_mutex_unlock(&sb_async_lock);
+}
 static void* sb_async_thread(void* unused) {
   (void)unused;
+  // A write to a socket sb_async_cancel shut down (or a peer that reset) is an EPIPE here, not a SIGPIPE for the process.
+  sigset_t pipe_only;
+  sigemptyset(&pipe_only);
+  sigaddset(&pipe_only, SIGPIPE);
+  pthread_sigmask(SIG_BLOCK, &pipe_only, 0);
   for (;;) {
     pthread_mutex_lock(&sb_async_lock);
     sb_async_job* j = sb_async_queue;
     if (!j) { sb_async_threads--; pthread_mutex_unlock(&sb_async_lock); return 0; }
     sb_async_queue = j->next;
     if (!sb_async_queue) sb_async_queue_tail = 0;
+    int skip = j->cancelled;
+    if (!skip) { j->active = sb_async_active; sb_async_active = j; }
     pthread_mutex_unlock(&sb_async_lock);
-    j->out = sb_http_request(j->host, j->port, j->path, j->method, j->headers, j->body, j->body_len, j->tls);
+    if (skip) j->out = sb_error_json("aborted: ", j->host);
+    else {
+      sb_cur_job = j;
+      j->out = sb_http_request(j->host, j->port, j->path, j->method, j->headers, j->body, j->body_len, j->tls);
+      sb_cur_job = 0;
+    }
     pthread_mutex_lock(&sb_async_lock);
+    if (!skip) for (sb_async_job** p = &sb_async_active; *p; p = &(*p)->active) if (*p == j) { *p = j->active; break; }
+    j->fd = -1;
     sb_async_finish_locked(j);
     pthread_mutex_unlock(&sb_async_lock);
   }
@@ -11427,7 +11494,7 @@ void sb_async_submit(u32 id, int port, int tls, char* host, char* path, char* me
                      char* body, size_t body_len) {
   sb_async_job* j = (sb_async_job*)calloc(1, sizeof(sb_async_job));
   if (!j) abort();
-  j->id = id; j->port = port; j->tls = tls;
+  j->id = id; j->port = port; j->tls = tls; j->fd = -1;
   j->host = host; j->path = path; j->method = method; j->headers = headers;
   j->body = body; j->body_len = body_len;
   sb_async_start(j);
@@ -12912,7 +12979,14 @@ function __sbHttpAsyncResult(asyncId) {
 
 // An async request's caller gave up. The host's request runs to the end; with its
 // placeholder timer cleared, the reply is dropped when it arrives.
-function __sbCancelAsync() {}
+// oxlint-disable-next-line no-unused-vars -- read inside the RawC block below, not by JS.
+function __sbCancelAsync(asyncId) {
+  // oxlint-disable-next-line no-unused-expressions -- Porffor.c`...` is inline C the compiler consumes, not a JS expression.
+  Porffor.c`
+    void sb_async_cancel(u32);
+    if (asyncId.type == 1 && asyncId.val > 0) sb_async_cancel((u32)asyncId.val);
+  `;
+}
 
 // sproutd ran fetch() off its loop, as a promise, at every compatibility date (B18). The standalone
 // server (a waker, no pipe) keeps the date its fetch() promise has always had.
@@ -20445,6 +20519,9 @@ function __sbAssetResponse(path, r, inm) {
   const headers = new Headers();
   if (r.type) headers.set("content-type", r.type);
   if (r.found) headers.set("etag", '"' + r.hash + '"');
+  // workerd's static-asset responses carry this default (measured against workerd 2026-12-01); a `_headers` rule below
+  // may replace or remove it. Missing responses (a generated 404) do not carry it.
+  if (r.found && (r.status == null || r.status === 200)) headers.set("cache-control", "public, max-age=0, must-revalidate");
   // A custom 404 page is also an asset; a generated Not Found is not.
   if (r.type) {
     const list = rules.headers || [];
@@ -20984,15 +21061,15 @@ globalThis.__sbInstallBindings = function (target, bindings) {
   }
 
   // #69: env.<NAME>.limit({ key }) -> { success, resetAt }, a fixed window of `limit` calls per `period` seconds. Both
-  // travel in the message so the op stays stateless; `resetAt` is epoch ms, for Retry-After.
-  // Returns sync like the other shims (CF's is a Promise; the runtime is sync).
+  // travel in the message so the op stays stateless; `resetAt` is epoch ms, for Retry-After. A promise from
+  // 2099-01-01 like Cloudflare's, the plain object before it.
   for (let i = 0; i < (bindings.ratelimiters || []).length; i++) {
     const rl = bindings.ratelimiters[i];
     target[rl.binding] = {
       limit(options) {
         const key = options && options.key != null ? String(options.key) : "";
         const r = __sbRpc("ratelimit.check", { name: rl.binding, key, limit: rl.limit, period: rl.period });
-        return { success: !!r.success, resetAt: Number(r.resetAt) || 0 };
+        return __sbMaybePromise({ success: !!r.success, resetAt: Number(r.resetAt) || 0 });
       },
     };
   }
@@ -21002,13 +21079,18 @@ globalThis.__sbInstallBindings = function (target, bindings) {
   if (bindings.assets) {
     target[bindings.assets] = {
       fetch(input, init) {
+        // The binding answers 405 for a method other than GET or HEAD (workerd 2026-12-01), and HEAD has no body.
+        const method = String((init && init.method) || (!__sbIsStr(input) && input && input.method) || "GET").toUpperCase();
+        if (method !== "GET" && method !== "HEAD") return new Response(null, { status: 405 });
         let path = __sbIsStr(input) ? input : String((input && input.url) || "/");
         try {
           path = new URL(path, "http://a").pathname;
         } catch {
           /* use as-is */
         }
-        return __sbAssetResponse(path, globalThis.__sbAssetsGet(path), __sbAssetInm(input, init));
+        const response = __sbAssetResponse(path, globalThis.__sbAssetsGet(path), __sbAssetInm(input, init));
+        if (method === "HEAD") return new Response(null, { status: response.status, headers: response.headers });
+        return response;
       },
     };
   }
