@@ -11,10 +11,15 @@ const dir = mkdtempSync(join(tmpdir(), "kit-digests-"));
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
 const sha = (s: string) => createHash("sha256").update(s).digest("hex");
 
+const interfaceText = '{"format": 1}\n';
+const interfaceSha256 = sha(interfaceText);
+
 function generation(provider: "open" | "hardened") {
   const gen = join(dir, provider);
   mkdirSync(join(gen, "native-host"), { recursive: true });
-  writeFileSync(join(gen, "manifest.json"), JSON.stringify({ abi: "a".repeat(64), provider }));
+  mkdirSync(join(gen, "app-0"), { recursive: true });
+  writeFileSync(join(gen, "manifest.json"), JSON.stringify({ abi: "a".repeat(64), interfaceSha256, provider }));
+  writeFileSync(join(gen, "app-0/interface.json"), interfaceText);
   for (const f of ["module-a.so", "libsprout-native.so"]) writeFileSync(join(gen, "native-host", f), f);
   writeFileSync(join(gen, "native-host/native-host"), `host-${provider}`);
   return gen;
@@ -41,4 +46,12 @@ test("an open host that matches only the hardened pin is refused", () => {
   const gen = generation("open");
   writeFileSync(join(gen, "native-host/native-host"), "host-hardened");
   expect(() => generationDigests(gen, expectedFile)).toThrow(/native-host: built/);
+});
+
+test("the interface file and manifest interfaceSha256 must agree", () => {
+  const gen = generation("hardened");
+  writeFileSync(join(gen, "app-0/interface.json"), '{"format": 1, "changed": true}\n');
+  expect(() => generationDigests(gen, expectedFile)).toThrow(/interface\.json sha256 .* differs from manifest\.json interfaceSha256/);
+  writeFileSync(join(gen, "manifest.json"), JSON.stringify({ abi: "a".repeat(64), provider: "hardened" }));
+  expect(() => generationDigests(gen, expectedFile)).toThrow(/has no interfaceSha256/);
 });

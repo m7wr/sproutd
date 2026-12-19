@@ -24,6 +24,8 @@ import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { closeSync, copyFileSync, cpSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { interfaceBytes } from "./interface";
+import { pyJson } from "./python-json";
 
 const HERE = import.meta.dir;
 const ROOT = resolve(HERE, "../..");
@@ -58,57 +60,6 @@ const copyFile = (from: string, to: string) => copyFileSync(from, to);
 /** Every file name in DIR, in readdir order (pathlib.Path.glob's source order). */
 const list = (dir: string) => readdirSync(dir);
 const glob = (dir: string, pattern: RegExp) => list(dir).filter((n) => pattern.test(n));
-
-/**
- * json.dumps with python's formatting: separators (', ', ': ') without indent, two-space
- * indentation with, ensure_ascii escaping, and optional recursive key sorting.
- */
-function pyJson(value: unknown, indent: number | null = null, sortKeys = false): string {
-  const str = (s: string): string => {
-    let out = '"';
-    for (const ch of s) {
-      const cp = ch.codePointAt(0)!;
-      if (ch === '"') out += '\\"';
-      else if (ch === "\\") out += "\\\\";
-      else if (ch === "\b") out += "\\b";
-      else if (ch === "\f") out += "\\f";
-      else if (ch === "\n") out += "\\n";
-      else if (ch === "\r") out += "\\r";
-      else if (ch === "\t") out += "\\t";
-      else if (cp < 0x20) out += "\\u" + cp.toString(16).padStart(4, "0");
-      else if (cp < 0x7f) out += ch;
-      else if (cp < 0x10000) out += "\\u" + cp.toString(16).padStart(4, "0");
-      else {
-        const v = cp - 0x10000;
-        out += "\\u" + (0xd800 + (v >> 10)).toString(16) + "\\u" + (0xdc00 + (v & 0x3ff)).toString(16);
-      }
-    }
-    return out + '"';
-  };
-  const dumps = (val: any, level: number): string => {
-    if (val === null) return "null";
-    if (val === true) return "true";
-    if (val === false) return "false";
-    if (typeof val === "number") {
-      if (!Number.isFinite(val)) throw new Error("json: non-finite number");
-      if (Number.isInteger(val)) return String(val);
-      return String(val);
-    }
-    if (typeof val === "string") return str(val);
-    const pad = indent === null ? "" : " ".repeat(indent * (level + 1));
-    const padEnd = indent === null ? "" : " ".repeat(indent * level);
-    const sep = indent === null ? ", " : ",\n" + pad;
-    if (Array.isArray(val)) {
-      if (val.length === 0) return "[]";
-      return "[" + (indent === null ? "" : "\n" + pad) + val.map((x: unknown) => dumps(x, level + 1)).join(sep) + (indent === null ? "" : "\n" + padEnd) + "]";
-    }
-    let keys = Object.keys(val);
-    if (sortKeys) keys = keys.sort();
-    if (keys.length === 0) return "{}";
-    return "{" + (indent === null ? "" : "\n" + pad) + keys.map((k) => str(k) + ": " + dumps(val[k], level + 1)).join(sep) + (indent === null ? "" : "\n" + padEnd) + "}";
-  };
-  return dumps(value, 0);
-}
 
 function replaceOnce(text: string, old: string, nu: string): string {
   if (text.split(old).length !== 2) throw new Error(`anchor changed: ${old.slice(0, 100)}`);
@@ -221,7 +172,8 @@ for (let version = 0; version < COUNT; version++) {
   try {
     const run = spawnSync(process.execPath, [join(OUT, "compiler/runtime/index.js"), "c", join(src, "app.js"), "-o", join(src, "c"), ...COMPILE_FLAGS], {
       stdio: ["ignore", fd, fd],
-      env: { ...process.env, SB_DYNAMIC_META: join(src, "metadata.json") },
+      // SB_IFACE_OUT is the 069 interface dump hook (Porffor patch series change pending exact owner approval).
+      env: { ...process.env, SB_DYNAMIC_META: join(src, "metadata.json"), SB_IFACE_OUT: join(src, "interface.json") },
     });
     if (run.error) throw run.error;
     status = run.status ?? 1;
@@ -231,6 +183,31 @@ for (let version = 0; version < COUNT; version++) {
   if (status !== 0) throw new Error(`compile failed for app-${version} (exit ${status})`);
   meta.push(JSON.parse(readText(join(src, "metadata.json"))));
 }
+
+// Design 069 / 11: the interface of the shared prelude, dumped by the compiler hook (SB_IFACE_OUT) on every
+// variant. All variants must canonicalise to the same bytes (no timestamp, path, prelude hash, common bases or C
+// range can appear: canonicalInterface refuses unknown keys and sorts sets and map keys). The canonical file is
+// app-0/interface.json and its sha256 is hashed into the app ABI through common_spec below.
+let interfaceText: string | undefined;
+for (let i = 0; i < COUNT; i++) {
+  const src = join(OUT, `app-${i}`);
+  const file = join(src, "interface.json");
+  if (!existsSync(file)) {
+    throw new Error(
+      `compile app-${i} wrote no interface.json (SB_IFACE_OUT): the 069 Porffor interface dump hook is not in this compiler tree yet; exact patch approval is pending`,
+    );
+  }
+  const text = interfaceBytes(JSON.parse(readText(file)));
+  if (interfaceText === undefined) interfaceText = text;
+  else if (text !== interfaceText) {
+    writeText(join(OUT, "incompatible-interface.json"), pyJson({ baseline: JSON.parse(interfaceText), candidate: JSON.parse(text) }, 2));
+    throw new Error(`app ${i} changes the interface; see ${OUT}/incompatible-interface.json`);
+  }
+}
+if (interfaceText === undefined) throw new Error("no interface.json dumped");
+const interface_file = join(OUT, "app-0/interface.json");
+writeText(interface_file, interfaceText);
+const interfaceSha256 = sha(interfaceText);
 
 // Fail closed unless every common byte, symbol, signature and static region agrees.
 const common_count: number = meta[0].fnBase[meta[0].appUnit];
@@ -279,6 +256,7 @@ const common_spec: any = {
   files: commonFilesSha(join(OUT, "app-0/c")),
   header: sha(header),
   prelude: sha(prelude),
+  interfaceSha256,
   zeroEnd: ZERO_END,
   layout: "tail-tables-1",
   ...common_identity(meta[0], join(OUT, "app-0")),
@@ -292,6 +270,7 @@ for (let i = 0; i < meta.length; i++) {
     files: commonFilesSha(join(src, "c")),
     header: sha(readText(join(src, "c/porf.h"))),
     prelude: sha(prelude),
+    interfaceSha256,
     zeroEnd: ZERO_END,
     layout: "tail-tables-1",
     ...common_identity(m, src),
@@ -667,6 +646,7 @@ writeText(
       dynamicTemplate: true,
       compactIdle: false,
       abi,
+      interfaceSha256,
       commonFunctionCount: common_count,
       appFunctionCounts: meta.map((m) => m.funcs.length - common_count),
       commonDataEnd: common_data_end,

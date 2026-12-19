@@ -25,7 +25,7 @@
 //   compile      kit/compile.ts, the entry (run it with bun);
 //   LICENSE      sproutd's Apache-2.0 text;  NOTICE  the third-party notices of what is inside;
 //   THIRD-PARTY.md  the long form of NOTICE (copyright lines, licence texts, pins);
-//   manifest.json  { version, abi, target, generationDigests, runtime, hostTargets, files }.
+//   manifest.json  { version, abi, interfaceSha256, target, generationDigests, runtime, hostTargets, files }.
 //
 // The generation's app-0 files and native-host/manifest.json are copied with the build machine
 // taken out (absolute paths become placeholders, createdUTC becomes a fixed value), so the pack is
@@ -345,6 +345,7 @@ export function kitName(version: string, arch: "x86_64" | "aarch64" = TARGET_ARC
 /** What the compile reads from a generation: the template app, the frozen ABI, the module it links against and the compiler. */
 export const GENERATION_REQUIRED = [
   "manifest.json",
+  "app-0/interface.json",
   "app-0/metadata.json",
   "app-0/metadata.json.bin",
   "app-0/worker.js",
@@ -419,10 +420,21 @@ export function generationFiles(generation: string): string[] {
  * host differs from the hardened one by design, and the other three digests are the same.
  */
 export function generationDigests(generation: string, expectedFile = expectedFileFor(TARGET_ARCH), allowNew = false) {
-  const manifest = JSON.parse(readFileSync(join(generation, "manifest.json"), "utf8")) as { abi?: string };
+  const manifest = JSON.parse(readFileSync(join(generation, "manifest.json"), "utf8")) as { abi?: string; interfaceSha256?: string };
   if (typeof manifest.abi !== "string" || !/^[0-9a-f]{64}$/.test(manifest.abi)) throw new Error(`${generation}/manifest.json has no abi`);
+  if (typeof manifest.interfaceSha256 !== "string" || !/^[0-9a-f]{64}$/.test(manifest.interfaceSha256)) {
+    throw new Error(`${generation}/manifest.json has no interfaceSha256 (069 interface dump)`);
+  }
+  const declaredInterfaceSha256 = manifest.interfaceSha256;
+  const interfaceFile = join(generation, "app-0/interface.json");
+  if (!existsSync(interfaceFile)) throw new Error(`${generation} has no app-0/interface.json (069 interface dump)`);
+  const interfaceSha256 = sha256(readFileSync(interfaceFile));
+  if (interfaceSha256 !== declaredInterfaceSha256) {
+    throw new Error(`${generation}/app-0/interface.json sha256 ${interfaceSha256.slice(0, 12)} differs from manifest.json interfaceSha256 ${declaredInterfaceSha256.slice(0, 12)}`);
+  }
   const got: Record<string, string> = {
     abi: manifest.abi,
+    interfaceSha256,
     "module-a.so": sha256(readFileSync(join(generation, "native-host/module-a.so"))),
     "libsprout-native.so": sha256(readFileSync(join(generation, "native-host/libsprout-native.so"))),
     "native-host": sha256(readFileSync(join(generation, "native-host/native-host"))),
@@ -547,6 +559,7 @@ export async function pack(options: PackOptions) {
     const manifest = {
       version,
       abi: got.abi,
+      interfaceSha256: got.interfaceSha256,
       target: TARGET,
       generationDigests: got,
       runtime: RUNTIME,
@@ -572,6 +585,7 @@ export async function pack(options: PackOptions) {
       sha256: digest,
       version,
       abi: got.abi,
+      interfaceSha256: got.interfaceSha256,
       matchesExpected,
       files: copied.length + 1,
     };

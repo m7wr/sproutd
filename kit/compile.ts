@@ -52,9 +52,11 @@ export type Refusal = { reason: string; field: string };
 export type KitManifest = {
   version: string;
   abi: string;
+  /** SHA-256 of the generation's app-0/interface.json (069 interface dump); hashed into abi as well. */
+  interfaceSha256?: string;
   /** The Zig target the kit's modules are linked for (build/deps.ts TARGETS). Kits from before the arm64 build have none: x86-64. */
   target?: string;
-  /** The generation's four digests, from the release's inputs/expected.json (inputs/expected-aarch64.json in the arm64 kit). */
+  /** The generation's digests, from the release's inputs/expected.json (inputs/expected-aarch64.json in the arm64 kit). */
   generationDigests: Record<string, string>;
   /** The lane the entry runs in: bun, >= the version it needs. */
   runtime: string;
@@ -123,6 +125,9 @@ export function checkKit(kitRoot: string): KitManifest {
   if (!isString(manifest.version) || !/^\d{4}\.\d{2}\.\d{2}(\.[1-9]\d*)?(-rc\.[1-9]\d*)?$/.test(manifest.version))
     refuse("kit", `${path}: version is not a date version (YYYY.MM.DD[.N][-rc.K])`);
   if (!isString(manifest.abi) || !/^[0-9a-f]{64}$/.test(manifest.abi)) refuse("kit", `${path}: abi is not a SHA-256`);
+  if (!isString(manifest.interfaceSha256) || !/^[0-9a-f]{64}$/.test(manifest.interfaceSha256))
+    refuse("kit", `${path}: interfaceSha256 is not a SHA-256`);
+  const declaredInterfaceSha256 = manifest.interfaceSha256;
   if (!Array.isArray(manifest.hostTargets) || manifest.hostTargets.length === 0)
     refuse("kit", `${path}: hostTargets is empty`);
   if (manifest.target !== undefined && !KIT_TARGETS.includes(manifest.target as string))
@@ -152,9 +157,15 @@ export function checkKit(kitRoot: string): KitManifest {
     "runtime/PROVENANCE.md",
     "build/a21/compile-app.ts",
     "generation/manifest.json",
+    "generation/app-0/interface.json",
     "generation/app-0/shared-prelude.js",
   ].filter((rel) => !existsSync(join(kitRoot, rel)));
   for (const rel of missing) bad.push(`${rel}: missing from the kit`);
+  const interfaceFile = join(kitRoot, "generation/app-0/interface.json");
+  if (existsSync(interfaceFile)) {
+    const got = sha256(readFileSync(interfaceFile));
+    if (got !== declaredInterfaceSha256) bad.push(`generation/app-0/interface.json: sha256 ${got.slice(0, 12)}, manifest ${declaredInterfaceSha256.slice(0, 12)}`);
+  }
   if (bad.length > 0) {
     const head = bad.slice(0, 6).join("; ");
     const more = bad.length > 6 ? ` (and ${bad.length - 6} more)` : "";
