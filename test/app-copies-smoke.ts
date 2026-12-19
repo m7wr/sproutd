@@ -382,8 +382,15 @@ try {
     check("primary down: copies were running, the primary was found and killed", grew && !!primary, `${live.running} copies, primary ${primary}`);
     const odd = load.recs.filter((r) => r.err || (r.status !== 200 && r.status !== 503));
     check("primary down: every request gets an HTTP answer (200, or 503 for what the killed worker held), none hangs or resets, and it is all over within seconds", timedOut.length === 0 && odd.length === 0 && now() - at < 10000, `${timedOut.length} timed out, ${odd.length} odd (${odd.slice(0, 3).map((r) => r.status + r.err)}), ${secs(now() - at)} s`);
-    const after = await request(d, "hot2", "/pid");
-    check("primary down: the app answers afterwards (a deploy brings the flag back for the next sections)", after.status === 200, `${after.status}`);
+    // After the crash the host answers 503 "app restarting" during its normal ~0.1 s restart backoff until the primary is woken again: retry only that
+    // answer, briefly; any other status or error fails at once.
+    let after = await request(d, "hot2", "/pid");
+    for (const end = now() + 3000; after.status === 503 && !after.err && after.body === "app restarting" && now() < end;) {
+      await sleep(50);
+      after = await request(d, "hot2", "/pid");
+    }
+    check("primary down: the app answers afterwards (a deploy brings the flag back for the next sections)", after.status === 200,
+      `${after.status}${after.err ? ` ${after.err}` : ""} body ${JSON.stringify(after.body)}; log: ${d.log().split("\n").slice(-4).join(" | ")}`);
     const v2 = variant("hot2", "v2");
     await d.admin(`deploy hot2 ${v2.module} ${v2.secrets} copies=1`);
     await until(async () => (await copies(d, "hot2")).running === "0", 8000, 100);
