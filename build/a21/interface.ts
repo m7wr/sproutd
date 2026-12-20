@@ -1,12 +1,19 @@
 // Design 11's interface.json as design 069's first piece ships it: the whole-program codegen state the shared
 // prelude leaks into app codegen, the frozen builtin function index table and the prelude-owned global names.
-// The Porffor dump hook (SB_IFACE_OUT; exact patch approval pending) writes this shape; the template validates
+// The Porffor dump hook (SB_IFACE_OUT; exact patch approval pending) leaves this shape on globalThis, the template's render.js
+// edit writes it, and the template validates
 // it fail-closed, sorts every set array and map key, and writes app-0/interface.json in canonical sorted JSON.
 // Nothing from the implementation belongs here: no prelude source hash, no paths, timestamps, common C hashes,
 // common bases or common data/range values. Unknown keys are refused so a timestamp or path cannot slip in.
 import { pyJson } from "./python-json";
 
 export const INTERFACE_FORMAT = 1;
+
+/** The three markers app codegen reads from definedKeys beside builtin prototype method names (compiler/codegen.js `definedKeys.has(...)`). */
+export const DEFINED_KEY_MARKERS = ["#arrayIterator", "#hasInstance", "Proxy"] as const;
+
+/** A method name: what `definedKeys.has(protoName)` can ask for. Error messages, URLs and other prelude strings are not names. */
+const METHOD_NAME = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
 
 export type InterfaceCodegenState = {
   mayHaveBigInt: boolean;
@@ -104,6 +111,13 @@ export function canonicalInterface(raw: unknown): Interface {
   if (Object.keys(builtins).length === 0) fail("builtins is empty");
   const globals = expectNames(top.globals, "globals");
   if (globals.length === 0) fail("globals is empty");
+  // The hook narrows definedKeys to the markers and builtin prototype method names (review F6). A dump that still carries every
+  // prelude string, template chunk and property name would move the interface, and so the app ABI, on an ordinary prelude edit.
+  const definedKeys = expectNames(codegen.definedKeys, "codegen.definedKeys");
+  for (const key of definedKeys) {
+    if (!(DEFINED_KEY_MARKERS as readonly string[]).includes(key) && !METHOD_NAME.test(key))
+      fail(`codegen.definedKeys has "${key.slice(0, 40)}", which is not a marker or a method name: the dump hook is not the narrowed one`);
+  }
   return {
     format: INTERFACE_FORMAT,
     codegen: {
@@ -111,7 +125,7 @@ export function canonicalInterface(raw: unknown): Interface {
       globalObjectUsed: expectBoolean(codegen.globalObjectUsed, "codegen.globalObjectUsed"),
       usedTypes: sortedTypes,
       moduleClosureSlots: expectCount(codegen.moduleClosureSlots, "codegen.moduleClosureSlots"),
-      definedKeys: expectNames(codegen.definedKeys, "codegen.definedKeys"),
+      definedKeys,
       memberDemands: expectNames(codegen.memberDemands, "codegen.memberDemands"),
       globalDemands: expectNames(codegen.globalDemands, "codegen.globalDemands"),
       objectHackAssigned: expectNames(codegen.objectHackAssigned, "codegen.objectHackAssigned"),

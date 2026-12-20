@@ -92,6 +92,23 @@ test("canonicalInterface refuses unknown fields and implementation data (no time
   expect(() => interfaceBytes(missing)).toThrow(/codegen has no "objectHackers"/);
 });
 
+test("definedKeys is narrowed to the markers and method names: a dump of every prelude string is refused", () => {
+  const withKeys = (definedKeys: string[]) => ({ ...rawInterface(), codegen: { ...rawInterface().codegen, definedKeys } });
+  // What the narrowed hook writes: the three markers and builtin prototype method names.
+  expect(canonicalInterface(withKeys(["#arrayIterator", "#hasInstance", "Proxy", "push", "$charAt", "getUTCDate"])).codegen.definedKeys).toEqual([
+    "#arrayIterator",
+    "#hasInstance",
+    "$charAt",
+    "Proxy",
+    "getUTCDate",
+    "push",
+  ]);
+  // The wide dump of draft v1 (every string literal, template chunk and property name) would move the app ABI on an ordinary prelude edit.
+  for (const wide of ["invalid request body", "/runtime-extra", "independent-0", "", "a b", "x-forwarded-for", "#other"]) {
+    expect(() => interfaceBytes(withKeys(["push", wide]))).toThrow(/not a marker or a method name: the dump hook is not the narrowed one/);
+  }
+});
+
 test("canonicalInterface refuses the wrong format and wrong field types", () => {
   expect(() => interfaceBytes({ ...rawInterface(), format: 2 })).toThrow(/format 2 is not 1/);
   expect(() => interfaceBytes({ ...rawInterface(), builtins: {} })).toThrow(/builtins is empty/);

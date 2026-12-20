@@ -102,6 +102,8 @@ s = replaceOnce(
   s,
   "  { const isApp = g => [ ...appModuleIds ].some(id => g.name.includes('#m' + id) || g.name.includes('_' + id + '_') || g.name.endsWith('_' + id)); globals = [ ...globals.filter(g => !isApp(g)), ...globals.filter(isApp) ]; }\n",
   "  { const isApp = g => [ ...appModuleIds ].some(id => g.name.includes('#m' + id) || g.name.includes('_' + id + '_') || g.name.endsWith('_' + id)); globals = [ ...globals.filter(g => !isApp(g)), ...globals.filter(isApp) ]; }\n" +
+    // The 069 interface dump hook leaves the object on globalThis (no node:fs inside codegen.js); this host driver writes it, as it does the layout below.
+    "  if (process.env.SB_IFACE_OUT && globalThis.__sbInterface) fs.writeFileSync(process.env.SB_IFACE_OUT, JSON.stringify(globalThis.__sbInterface));\n" +
     "  if (process.env.SB_DYNAMIC_META) {\n" +
     "    const protoLater = f => `${CT[f.retType]} ${fnSym(f)}(${needsCoro(f) ? 'porf_coro_call*' : f.params.map(p => CT[p.type]).join(', ') || 'void'});`;\n" +
     "    fs.writeFileSync(process.env.SB_DYNAMIC_META, JSON.stringify({appUnit, fnBase, dbase, zbase, fnrecBase, fnNameOff, imageEnd, staticEnd,\n" +
@@ -172,7 +174,7 @@ for (let version = 0; version < COUNT; version++) {
   try {
     const run = spawnSync(process.execPath, [join(OUT, "compiler/runtime/index.js"), "c", join(src, "app.js"), "-o", join(src, "c"), ...COMPILE_FLAGS], {
       stdio: ["ignore", fd, fd],
-      // SB_IFACE_OUT is the 069 interface dump hook (Porffor patch series change pending exact owner approval).
+      // SB_IFACE_OUT turns the 069 interface dump hook on (Porffor patch series change pending exact owner approval); render.js writes the file (edit above).
       env: { ...process.env, SB_DYNAMIC_META: join(src, "metadata.json"), SB_IFACE_OUT: join(src, "interface.json") },
     });
     if (run.error) throw run.error;
