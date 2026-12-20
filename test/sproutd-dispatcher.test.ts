@@ -250,6 +250,22 @@ test("design 069: a build-id-only kit release reuses the build and kit cache; an
   expect(compiles(l)).toBe(4);
 });
 
+test("design 069: an x86-64 kit and an arm64 kit with the same app ABI and compiler/driver identity do not share built modules or the kit cache", () => {
+  const l = layout();
+  const manifest = (extra: Record<string, string>) =>
+    JSON.stringify({ version: "2026.12.10", abi: "a".repeat(64), compileIdentity: "c".repeat(64), buildId: "b".repeat(64), ...extra }) + "\n";
+  writeFileSync(join(l.kit, "manifest.json"), manifest({ target: "x86_64-linux-gnu.2.31" }));
+  project(l.dir, "visits");
+  expect(run(l, ["serve", "./visits"]).err).toMatch(COMPILED("visits"));
+  const cache = () => readFileSync(l.log + ".cache", "utf8");
+  const x86Cache = cache();
+  expect(compiles(l)).toBe(1);
+  writeFileSync(join(l.kit, "manifest.json"), manifest({ target: "aarch64-linux-gnu.2.31" }));
+  expect(run(l, ["serve", "./visits"]).err).toMatch(COMPILED("visits"));
+  expect(cache()).not.toBe(x86Cache);
+  expect(compiles(l)).toBe(2);
+});
+
 test("--verbose (or SPROUTD_VERBOSE=1) brings back the compile line, the kit's notes and \"is up to date\"; the daemon gets --verbose", () => {
   const l = layout();
   project(l.dir, "visits");

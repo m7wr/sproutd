@@ -61,7 +61,7 @@ if (hostOnly && !existsSync(join(generation, "manifest.json"))) throw new Error(
 function verify(): never {
   const provenance = generationProvenance(generation);
   const sha = (f: string) => createHash("sha256").update(readFileSync(join(generation, "native-host", f))).digest("hex");
-  const got: { abi: string; buildId?: string; layoutContract?: string; "module-a.so": string; "libsprout-native.so": string; "native-host": string } = {
+  const got: { abi: string; buildId?: string; layoutContract?: number; "module-a.so": string; "libsprout-native.so": string; "native-host": string } = {
     abi: provenance.abi,
     ...(provenance.buildId !== undefined ? { buildId: provenance.buildId } : {}),
     ...(provenance.layoutContract !== undefined ? { layoutContract: provenance.layoutContract } : {}),
@@ -81,7 +81,7 @@ function verify(): never {
     console.error(`the generation records provider ${recorded ?? "none"} but this build chose ${provider}: rebuild the host (SPROUTD_PROVIDER=${provider})`);
     process.exit(1);
   }
-  const pins = file && existsSync(join(ROOT, file)) ? (JSON.parse(readFileSync(join(ROOT, file), "utf8")) as { generation?: Record<string, string>; "native-host-open"?: string }) : null;
+  const pins = file && existsSync(join(ROOT, file)) ? (JSON.parse(readFileSync(join(ROOT, file), "utf8")) as { generation?: Record<string, string | number>; "native-host-open"?: string }) : null;
   const expected = pins?.generation ?? null;
   const want = expected ? { ...expected } : null;
   if (want && openBuild) want["native-host"] = pins?.["native-host-open"] ?? "unpinned-open-build";

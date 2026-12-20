@@ -485,7 +485,7 @@ jobs:
         run: |
           set -euo pipefail
           for t in \
-            host-routes-test fork-guard-test config-dropin-test state-root-test gate-client-test not-owner-test shard-test \
+            host-routes-test fork-guard-test config-dropin-test state-root-test manifest-abi-test gate-client-test not-owner-test shard-test \
             log-stamp-test egress-limit-test isolation-test parent-guard-test app-copies-test \
             sproutd-wrangler-test assets-serve-test listen-probe-test app-ports-test reply-rules-test body-hold-test; do
             c++ -std=c++17 -Wall -Wextra -g -O1 -fno-omit-frame-pointer \

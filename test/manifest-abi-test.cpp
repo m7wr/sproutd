@@ -22,8 +22,8 @@ int main() {
   check(manifest_abi_text("{\"abi\":\"" + abi64 + "\"}") == "95408437", "old manifest compact");
 
   // A design 069 manifest: buildId and layoutContract may sit before or after `abi` and never change the app ABI tag.
-  const std::string newA = "{\n  \"buildId\": \"" + buildA + "\",\n  \"layoutContract\": \"sprout-app-v2\",\n  \"abi\": \"" + abi64 + "\"\n}\n";
-  const std::string newB = "{\"layoutContract\":\"sprout-app-v2\",\"abi\":\"" + abi64 + "\",\"buildId\":\"" + buildB + "\"}";
+  const std::string newA = "{\n  \"buildId\": \"" + buildA + "\",\n  \"layoutContract\": 2,\n  \"abi\": \"" + abi64 + "\"\n}\n";
+  const std::string newB = "{\"layoutContract\":2,\"abi\":\"" + abi64 + "\",\"buildId\":\"" + buildB + "\"}";
   check(manifest_abi_text(newA) == "95408437", "new manifest with buildId before abi");
   check(manifest_abi_text(newB) == "95408437", "new manifest with buildId after abi");
   check(manifest_abi_text(newA) == manifest_abi_text(newB), "buildId-only change keeps the app ABI tag");

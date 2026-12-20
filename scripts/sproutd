@@ -114,15 +114,18 @@ wrangler_of() {
 # xargs runs a command, not a function: the hashing tool by name ("shasum -a 256" is a command and its arguments, so it
 # is split on purpose below).
 if command -v sha256sum >/dev/null 2>&1; then sha_files_cmd=sha256sum; else sha_files_cmd="shasum -a 256"; fi
-# kit_identity KIT: the build-cache identity of a compile kit: its 64-hex app ABI (manifest "abi") and its compileIdentity (the
+# kit_identity KIT: the build-cache identity of a compile kit: its 64-hex app ABI (manifest "abi"), its Zig target and its compileIdentity (the
 # compiler/driver files of the kit), or the whole manifest's SHA-256 for a kit from before those fields. A release that changes
 # only its build id (same app ABI, same compiler/driver) has the same identity, so the local build cache and the kit's own cache
 # directory (Zig, BearSSL headers, admission results) are reused (design 069, docs/kit.md).
 kit_identity() {
   ka=$(sed -n 's/.*"abi"[[:space:]]*:[[:space:]]*"\([0-9a-f]\{64\}\)".*/\1/p' "$1/manifest.json" | head -n 1)
   kd=$(sed -n 's/.*"compileIdentity"[[:space:]]*:[[:space:]]*"\([0-9a-f]\{64\}\)".*/\1/p' "$1/manifest.json" | head -n 1)
+  # The kit's Zig target ("target": absent in a kit from before the arm64 build, so the empty value stands for x86-64): an x86-64 kit and
+  # an arm64 kit can share an app ABI and a compileIdentity but never their built modules.
+  kt=$(sed -n 's/.*"target"[[:space:]]*:[[:space:]]*"\([A-Za-z0-9_.-]*\)".*/\1/p' "$1/manifest.json" | head -n 1)
   if [ -n "$ka" ] && [ -n "$kd" ]; then
-    printf 'abi %s\ndriver %s\n' "$ka" "$kd"
+    printf 'abi %s\ndriver %s\nkit-target %s\n' "$ka" "$kd" "$kt"
   else
     printf 'kit %s\n' "$(sha_in < "$1/manifest.json")"
   fi

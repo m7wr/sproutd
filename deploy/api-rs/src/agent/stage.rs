@@ -63,11 +63,7 @@ impl Adapter {
             }
         }
         let lines = self.admin.command(&["abi"]).await?;
-        let abi = lines
-            .last()
-            .and_then(|l| l.strip_prefix("ok abi "))
-            .filter(|a| is_abi_tag(a))
-            .map(String::from);
+        let abi = lines.last().and_then(|l| l.strip_prefix("ok abi ")).filter(|a| is_abi_tag(a)).map(String::from);
         *self.host_abi.lock().unwrap() = Some((id, abi.clone()));
         Ok(abi)
     }

@@ -419,7 +419,7 @@ export function generationFiles(generation: string): string[] {
 const SHA256_HEX = /^[0-9a-f]{64}$/;
 
 /** The generation's app ABI, build id and layout contract, as its manifest records them (old manifests have no buildId/layoutContract). */
-export type GenerationProvenance = { abi: string; buildId?: string; layoutContract?: string };
+export type GenerationProvenance = { abi: string; buildId?: string; layoutContract?: number };
 
 /** Read and validate generation/manifest.json: `abi` is required (64 hex, the app ABI); `buildId` and `layoutContract` are optional provenance. */
 export function generationProvenance(generation: string): GenerationProvenance {
@@ -433,9 +433,10 @@ export function generationProvenance(generation: string): GenerationProvenance {
     out.buildId = manifest.buildId;
   }
   if (manifest.layoutContract !== undefined) {
-    if (typeof manifest.layoutContract !== "string" || manifest.layoutContract.length === 0)
-      throw new Error(`${generation}/manifest.json: layoutContract is not a non-empty string`);
-    out.layoutContract = manifest.layoutContract;
+    const layout = manifest.layoutContract;
+    if (typeof layout !== "number" || !Number.isInteger(layout) || layout < 1)
+      throw new Error(`${generation}/manifest.json: layoutContract is not a positive integer (the SPROUT_APP_LAYOUT_CONTRACT number)`);
+    out.layoutContract = layout;
   }
   return out;
 }
@@ -466,7 +467,7 @@ export function compileIdentity(files: Record<string, string>): string {
  */
 export function generationDigests(generation: string, expectedFile = expectedFileFor(TARGET_ARCH), allowNew = false) {
   const provenance = generationProvenance(generation);
-  const got: Record<string, string> = { abi: provenance.abi };
+  const got: Record<string, string | number> = { abi: provenance.abi };
   if (provenance.buildId !== undefined) got.buildId = provenance.buildId;
   if (provenance.layoutContract !== undefined) got.layoutContract = provenance.layoutContract;
   Object.assign(got, {
@@ -474,12 +475,12 @@ export function generationDigests(generation: string, expectedFile = expectedFil
     "libsprout-native.so": sha256(readFileSync(join(generation, "native-host/libsprout-native.so"))),
     "native-host": sha256(readFileSync(join(generation, "native-host/native-host"))),
   });
-  const pins = JSON.parse(readFileSync(expectedFile, "utf8")) as { generation: Record<string, string>; "native-host-open"?: string };
+  const pins = JSON.parse(readFileSync(expectedFile, "utf8")) as { generation: Record<string, string | number>; "native-host-open"?: string };
   const expected = { ...pins.generation };
   if (recordedProvider(generation) === "open") expected["native-host"] = pins["native-host-open"] ?? "unpinned-open-build";
   const differs = Object.entries(expected).filter(([key, want]) => got[key] !== want);
   if (differs.length > 0 && !allowNew) {
-    const lines = differs.map(([key, want]) => `${key}: built ${(got[key] ?? "?").slice(0, 12)}, expected ${want.slice(0, 12)}`);
+    const lines = differs.map(([key, want]) => `${key}: built ${String(got[key] ?? "?").slice(0, 12)}, expected ${String(want).slice(0, 12)}`);
     throw new Error(`the generation differs from ${relative(ROOT, expectedFile)} (update the pins and that file together, the archived Porffor upgrade notes):\n  ${lines.join("\n  ")}`);
   }
   return { got, expected, matchesExpected: differs.length === 0 };

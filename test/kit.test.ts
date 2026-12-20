@@ -488,14 +488,16 @@ describe("the kit checks its own files", () => {
   test("the optional design 069 provenance fields (buildId, layoutContract, compileIdentity) are validated and carried", () => {
     const root = fakeKit();
     const m = JSON.parse(readFileSync(join(root, "manifest.json"), "utf8"));
-    const provenance = { buildId: "b".repeat(64), layoutContract: "sprout-app-v2", compileIdentity: "c".repeat(64) };
+    const provenance = { buildId: "b".repeat(64), layoutContract: 2, compileIdentity: "c".repeat(64) };
     write(join(root, "manifest.json"), JSON.stringify({ ...m, ...provenance }));
     expect(checkKit(root)).toMatchObject(provenance);
     for (const [bad, reason] of [
       [{ buildId: "not-a-sha" }, /buildId is not a SHA-256/],
       [{ buildId: "B".repeat(64) }, /buildId is not a SHA-256/],
-      [{ layoutContract: "" }, /layoutContract is not a non-empty string/],
-      [{ layoutContract: 5 }, /layoutContract is not a non-empty string/],
+      [{ layoutContract: "" }, /layoutContract is not a positive integer/],
+      [{ layoutContract: "2" }, /layoutContract is not a positive integer/],
+      [{ layoutContract: 0 }, /layoutContract is not a positive integer/],
+      [{ layoutContract: 2.5 }, /layoutContract is not a positive integer/],
       [{ compileIdentity: "xyz" }, /compileIdentity is not a SHA-256/],
     ] as const) {
       const r = fakeKit();

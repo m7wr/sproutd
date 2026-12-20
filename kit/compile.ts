@@ -55,14 +55,14 @@ export type KitManifest = {
   abi: string;
   /** Optional build provenance from the generation manifest: never compared against modules. */
   buildId?: string;
-  /** Optional SproutAppV1 layout contract version from the generation manifest: validated as a string, printed, never compared. */
-  layoutContract?: string;
+  /** Optional SproutAppV1 layout contract version from the generation manifest: validated as a positive integer, printed, never compared. */
+  layoutContract?: number;
   /** The compiler/driver identity of the kit's files (build/kit.ts compileIdentity): the local build cache keys on it with `abi`. */
   compileIdentity?: string;
   /** The Zig target the kit's modules are linked for (build/deps.ts TARGETS). Kits from before the arm64 build have none: x86-64. */
   target?: string;
   /** The generation's four digests, from the release's inputs/expected.json (inputs/expected-aarch64.json in the arm64 kit). */
-  generationDigests: Record<string, string>;
+  generationDigests: Record<string, string | number>;
   /** The lane the entry runs in: bun, >= the version it needs. */
   runtime: string;
   /** Deploy machines this one tarball serves (Zig is fetched per host at first use). */
@@ -132,8 +132,8 @@ export function checkKit(kitRoot: string): KitManifest {
   if (!isString(manifest.abi) || !/^[0-9a-f]{64}$/.test(manifest.abi)) refuse("kit", `${path}: abi is not a SHA-256`);
   if (manifest.buildId !== undefined && (!isString(manifest.buildId) || !/^[0-9a-f]{64}$/.test(manifest.buildId)))
     refuse("kit", `${path}: buildId is not a SHA-256`);
-  if (manifest.layoutContract !== undefined && (!isString(manifest.layoutContract) || manifest.layoutContract.length === 0))
-    refuse("kit", `${path}: layoutContract is not a non-empty string`);
+  if (manifest.layoutContract !== undefined && (!Number.isInteger(manifest.layoutContract) || manifest.layoutContract < 1))
+    refuse("kit", `${path}: layoutContract is not a positive integer (the SPROUT_APP_LAYOUT_CONTRACT number of sprout-app-abi.h)`);
   if (manifest.compileIdentity !== undefined && (!isString(manifest.compileIdentity) || !/^[0-9a-f]{64}$/.test(manifest.compileIdentity)))
     refuse("kit", `${path}: compileIdentity is not a SHA-256`);
   if (!Array.isArray(manifest.hostTargets) || manifest.hostTargets.length === 0)

@@ -47,13 +47,13 @@ test("an open host that matches only the hardened pin is refused", () => {
 test("buildId and layoutContract are provenance: carried when present, ignored by an expected file that has none, and pinned when it does", () => {
   const buildA = "1".repeat(64);
   const buildB = "2".repeat(64);
-  const gen = generation("hardened", { buildId: buildA, layoutContract: "sprout-app-v2" });
-  expect(generationProvenance(gen)).toEqual({ abi: "a".repeat(64), buildId: buildA, layoutContract: "sprout-app-v2" });
+  const gen = generation("hardened", { buildId: buildA, layoutContract: 2 });
+  expect(generationProvenance(gen)).toEqual({ abi: "a".repeat(64), buildId: buildA, layoutContract: 2 });
   // The old expected file (abi + binaries only) still matches; the provenance fields are not checked against it.
   const result = generationDigests(gen, expectedFile);
   expect(result.matchesExpected).toBe(true);
   expect(result.got.buildId).toBe(buildA);
-  expect(result.got.layoutContract).toBe("sprout-app-v2");
+  expect(result.got.layoutContract).toBe(2);
   // A generation manifest with the same app ABI and another build id still matches the old pins: buildId is not the ABI.
   expect(generationDigests(generation("hardened", { buildId: buildB }), expectedFile).matchesExpected).toBe(true);
   // Once the expected file pins buildId, a different one is refused (provenance is reviewed at the freeze).
@@ -64,10 +64,12 @@ test("buildId and layoutContract are provenance: carried when present, ignored b
 });
 
 test("a malformed buildId or layoutContract in a generation manifest is refused", () => {
-  const badBuild = generation("hardened", { buildId: "xyz", layoutContract: "sprout-app-v2" });
+  const badBuild = generation("hardened", { buildId: "xyz", layoutContract: 2 });
   expect(() => generationProvenance(badBuild)).toThrow(/buildId is not a 64-hex SHA-256/);
   const badLayout = generation("hardened", { layoutContract: "" });
-  expect(() => generationProvenance(badLayout)).toThrow(/layoutContract is not a non-empty string/);
+  expect(() => generationProvenance(badLayout)).toThrow(/layoutContract is not a positive integer/);
+  // The spelling is the C header's number: the string "tail-tables-2" or "2" is not the layout contract.
+  expect(() => generationProvenance(generation("hardened", { layoutContract: "2" }))).toThrow(/layoutContract is not a positive integer/);
 });
 
 test("compileIdentity follows the compiler and driver files, not app-0, the prelude or build provenance", () => {

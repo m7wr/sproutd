@@ -213,7 +213,7 @@ across hosts depends on the toolchains and is not claimed.
   "version": "2026.12.22",
   "abi": "3e9dad53…",
   "buildId": "7a1c9f02…",
-  "layoutContract": "…",
+  "layoutContract": 2,
   "target": "x86_64-linux-gnu.2.31",
   "compileIdentity": "b41e0c77…",
   "generationDigests": {
@@ -237,8 +237,9 @@ declarations and calling convention, the builtin index table, `app-0/interface.j
 and the `SproutAppV1` layout contract. `buildId` (64 hex) is the build provenance:
 prelude, shared C files, shared data/static ranges, common bases, common function
 count/list and common data/zero/name ends. `buildId` is never compared against
-modules and is never a versions-index tag. `layoutContract` names the
-`SproutAppV1` layout contract version. All three are copied from the generation's
+modules and is never a versions-index tag. `layoutContract` is the
+`SproutAppV1` layout contract version, spelled as the number of
+`SPROUT_APP_LAYOUT_CONTRACT` in `sprout-app-abi.h` (a positive integer, not a string). All three are copied from the generation's
 `manifest.json`; a kit or generation manifest from before design 069 has no
 `buildId` or `layoutContract` and is still accepted, and `generationDigests`
 carries the two provenance fields only when the generation manifest has them, so
