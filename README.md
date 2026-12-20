@@ -332,3 +332,14 @@ Questions go to [Discussions](https://github.com/sproutboat/sproutd/discussions)
 
 See [CONTRIBUTING.md](CONTRIBUTING.md). sproutd is licensed under Apache-2.0. See
 [LICENSE](LICENSE).
+
+## Sponsors
+
+Boat sponsors the compute sproutd is built on: our coding agents and release tests run on Boat VMs.
+
+<a href="https://boat.dev" rel="sponsored">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset=".github/sponsors/boat-white.svg">
+    <img src=".github/sponsors/boat-color.svg" alt="Boat" height="40">
+  </picture>
+</a>
