@@ -429,6 +429,17 @@ struct Serve {
     for (const auto& n : doomed) unlink((mods + "/" + n).c_str());
   }
 
+  // The address of each route: HOST or HOST/PREFIX on this serve's port, as a browser or curl takes it ("visits.localhost" -> "http://visits.localhost:8787/").
+  static std::string urls(const std::vector<std::string>& routes, long port) {
+    if (routes.empty()) return "(no host name)";
+    std::string out;
+    for (const auto& r : routes) {
+      const size_t slash = r.find('/');
+      const std::string host = r.substr(0, slash);
+      out += (out.empty() ? "" : " ") + std::string("http://") + host + ":" + std::to_string(port) + (slash == std::string::npos ? "/" : r.substr(slash) + (r.back() == '/' ? "" : "/"));
+    }
+    return out;
+  }
   static std::string join(const std::vector<std::string>& v, const char* sep) { std::string out; for (const auto& s : v) { if (!out.empty()) out += sep; out += s; } return out; }
   std::string limits_words(const Desired& d) const {
     std::string w;
@@ -1441,11 +1452,15 @@ static int serve_main(int argc, char** argv) {
     std::map<std::string, Serve::LivePort> opened;
     S.read_ports(opened);
     const std::string shown_host = shown.find(':') != std::string::npos ? "[" + shown + "]" : shown;
+    bool routed = false;
     for (const auto& [id, d] : first.apps) {
       auto p = opened.find(id);
-      say("  " + id + " <- " + Serve::join(d.routes, " ") + (p != opened.end() && p->second.open ? " and http://" + shown_host + ":" + std::to_string(p->second.port) : ""));
+      say("  " + id + " -> " + Serve::urls(d.routes, port) + (p != opened.end() && p->second.open ? " and http://" + shown_host + ":" + std::to_string(p->second.port) + "/" : ""));
+      if (!d.routes.empty()) routed = true;
       if (p != opened.end() && !p->second.open) say("  " + id + ": " + p->second.why + "; the app is served by hostname without its port");
     }
+    // The address above answers 404 on its own: the frontend picks the app from the Host header. Said once, since this was the first thing a new user hit.
+    if (routed) say("apps are routed by host name: open an address listed above; a request to http://" + shown_host + ":" + std::to_string(port) + "/ or with another Host answers 404");
   }
   if (o.listen_host != "127.0.0.1" && o.listen_host != "::1") {
     // The apps' own ports are bound on the same addresses as the main port: each is one more door, with no TLS, to one app.

@@ -167,7 +167,7 @@ A compile error prints the kit's reason (with the file and line when the compile
 and a link to [COMPATIBILITY.md](COMPATIBILITY.md), and exits non-zero.
 
 `sproutd serve` prints little, as workerd does: a line for each app it compiled (`sproutd: compiled chat in 11 s`),
-`sproutd: serving N app(s) on http://127.0.0.1:8787`, one line for each app and its hostnames, then what the apps
+`sproutd: serving N app(s) on http://127.0.0.1:8787`, one line for each app and its addresses (`sproutd:   visits -> http://visits.localhost:8787/`), one line saying that apps are routed by host name (the bare `http://127.0.0.1:8787/` answers 404), then what the apps
 print and any error. Add `--verbose` (or set `SPROUTD_VERBOSE=1`) to also see the compile notes, the notes about each app,
 the state directory, the admin API socket and the isolation report.
 
