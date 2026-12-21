@@ -772,7 +772,7 @@ struct Serve {
       if (s.apps.count(id)) continue;
       bool building_here = false;
       for (const auto& b : s.building) if (basename_of(b) == id) building_here = true;
-      if (app_dir.count(id) && s.held.count(app_dir[id])) building_here = true;  // its files are broken at the moment: the last good version keeps serving
+      if (app_dir.count(id) && (s.held.count(app_dir[id]) || s.building.count(app_dir[id]))) building_here = true;  // its files are broken or rebuilding at the moment: the last good version keeps serving
       if (building_here) { missing_since.erase(id); continue; }
       auto m = missing_since.emplace(id, now).first;
       if (now - m->second < o.grace_ms / 1000.0) { dirty_again = true; continue; }

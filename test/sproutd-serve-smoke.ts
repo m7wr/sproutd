@@ -299,6 +299,15 @@ try {
   rmSync(join(apps, "late"), { recursive: true });
   check("a removed folder is removed after the grace period, not at once", (await g("later.test")).body === "late v1" && (await until("gone", async () => (await g("later.test")).status === 404, 15000)));
   check("removing an app keeps its data directory", existsSync(join(s.state, "data")) && readdirSync(join(s.state, "data")).some((n) => n === "late"), readdirSync(join(s.state, "data")).join(","));
+  // An app whose wrangler `name` differs from its folder is kept while rebuilding (module.so removed past the grace period).
+  app(apps, "web", "shop v1", `{"name": "shop"}`);
+  check("an app whose wrangler name differs from its folder is served", await until("shop v1", async () => (await g("shop.localhost")).body === "shop v1", 10000));
+  rmSync(join(apps, "web", "module.so"));
+  await sleep(3000);  // past --remove-grace-ms (1500 ms)
+  const shopApps = (await api(s.state, "GET", "/apps")).json as { id: string }[] | null;
+  check("rebuilding an app whose wrangler name differs from its folder does not remove it past the grace period", Array.isArray(shopApps) && shopApps.some((a) => a.id === "shop") && (await g("shop.localhost")).body === "shop v1" && !s.stderr().includes("removed shop"), s.stderr().split("\n").filter((l) => l.includes("shop")).slice(-3).join("|"));
+  drop(apps, "web", "shop v2");
+  check("the rebuilt app serves the new module when module.so returns", await until("shop v2", async () => (await g("shop.localhost")).body === "shop v2", 10000));
 
   // ---- 7. bound to localhost by default ----
   const lan = Object.values(networkInterfaces()).flat().find((i) => i && i.family === "IPv4" && !i.internal)?.address;
