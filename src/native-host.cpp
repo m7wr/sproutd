@@ -3,6 +3,7 @@
 #include "internal/internal.h"
 #include "native-host-abi.h"
 #include "host-routes.h"
+#include "due-note.h"
 #include "app-stats.h"
 #include "fork-guard.h"
 #include "config-dropin.h"
@@ -2455,7 +2456,7 @@ struct App:Peer {
     // an app with copies must not have (the deploy said it had none; if the runtime says otherwise, the copies end).
     if(copy_of){
       if(!text.compare(0,3,"do ")){copy_of->do_note=text.substr(3);copy_of->retire_copies();}
-      else if(!text.compare(0,4,"due ")){char* end=nullptr;const double at=strtod(text.c_str()+4,&end);if(end && !*end)copy_of->due_by(at);}  // a queue send on a copy: the primary delivers it
+      else if(!text.compare(0,4,"due ")){double at=0;if(parse_due_time(text.c_str()+4,at))copy_of->due_by(at);}  // a queue send on a copy: the primary delivers it
       return;
     }
     if(primary)return;
@@ -2480,11 +2481,11 @@ struct App:Peer {
       if(list!=crons){crons=std::move(list);const double t=now(CLOCK_MONOTONIC);if(t-crons_saved_at>=10){crons_saved_at=t;state_dirty=true;crons_save_due=false;}else crons_save_due=true;}
       return;
     }
-    char* end=nullptr;
-    if(!text.compare(0,4,"due ")){double at=strtod(text.c_str()+4,&end);if(end && !*end)due_by(at);return;}
+    double at=0;
+    if(!text.compare(0,4,"due ")){if(parse_due_time(text.c_str()+4,at))due_by(at);return;}
     // Plan 018: the runtime's Durable Object counters (objects_awake=N evicted_idle=N ...), the last one kept per app.
     if(!text.compare(0,3,"do ")){do_note=text.substr(3);retire_copies();return;}
-    if(!text.compare(0,5,"next ")){double at=strtod(text.c_str()+5,&end);if(end && !*end){due_known=true;due_at=at<0?-1:at;}return;}
+    if(!text.compare(0,5,"next ")){if(parse_due_time(text.c_str()+5,at)){due_known=true;due_at=at<0?-1:at;}return;}
   }
   // Delivers trigger KIND to the worker (waking it if it sleeps) with header x-sb-trigger.
   void trigger(const std::string& kind,const std::string& body,std::function<void(int)> done,const std::string& detail=std::string()){
