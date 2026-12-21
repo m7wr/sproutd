@@ -1098,7 +1098,7 @@ static std::string egress_connect(const std::string& host,int port,int& out,int&
   for(size_t at=0;at<order.size() && out<0 && tries<EGRESS_MAX_TRIES;at++){
     addrinfo* it=order[at];
     char why[512];
-    if(sb_egress_refused(host.c_str(),it->ai_addr,why,sizeof(why))){if(refused.empty())refused=why;continue;}
+    if(sb_egress_refused(host.c_str(),it->ai_addr,why,sizeof(why))){if(refused.empty())refused=egresslimit::operator_hint(why);continue;}
     {
       const bool v4=it->ai_family==AF_INET;
       const unsigned char* bytes=v4?(const unsigned char*)&((const sockaddr_in*)it->ai_addr)->sin_addr:((const sockaddr_in6*)it->ai_addr)->sin6_addr.s6_addr;

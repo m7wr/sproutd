@@ -146,6 +146,17 @@ inline std::string refusal_own_unknown(int port){
 inline std::string refusal_own(const std::string& host,const std::string& ip,int port){
   return "fetch() refused: "+host+" resolves to "+ip+", an address of this platform; only ports 80 and 443 can be reached there, not "+std::to_string(port);
 }
+// The runtime's text for a private address ends with a hint to set SB_EGRESS_ALLOW=ADDRESS. A daemon takes that from its config line `egress-allow` and
+// sets the variable itself (an operator's own environment changes nothing, and `sproutd serve` writes its config again at every start), so the hint names the
+// config line. A text without that hint comes back as it was.
+inline std::string operator_hint(const std::string& text){
+  static const char marker[]=" An operator can allow it with SB_EGRESS_ALLOW=";
+  const size_t at=text.find(marker);
+  if(at==std::string::npos)return text;
+  const std::string list=text.substr(at+sizeof(marker)-1);
+  if(list.empty() || list.find_first_of(" \n")!=std::string::npos)return text;
+  return text.substr(0,at)+" An operator can allow it with the config line 'egress-allow "+list+"' (under sproutd serve, in a file in STATE/serve.conf.d/, then restart)";
+}
 inline std::string refusal_rate(){
   return "fetch() refused: this app is opening connections too fast (at most "+std::to_string((int)RATE)+" a second, bursts of "+std::to_string((int)BURST)+"). Retry shortly";
 }

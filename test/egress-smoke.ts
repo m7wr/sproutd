@@ -177,6 +177,7 @@ try {
   const before2 = seen.length;
   ({ status, body } = await get(port, "a.localhost", `/?url=${local}/private`));
   check("without egress-allow a private address is refused before connecting", status === 502 && body.includes("private or reserved") && body.includes("127.0.0.1") && seen.length === before2, `${status} ${body}`);
+  check("the refusal names the egress-allow config line, not SB_EGRESS_ALLOW", body.includes("'egress-allow 127.0.0.1'") && !body.includes("SB_EGRESS_ALLOW"), body);
   check("public HTTPS still works", (await get(port, "out.localhost", "/")).body.startsWith("example.com answered with 200"));
   if (uids !== null) {
     const scope = `/sys/fs/cgroup/user.slice/user-${getuid}.slice/user@${getuid}.service/app.slice/${host.unit}.scope`;

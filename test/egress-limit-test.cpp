@@ -15,6 +15,13 @@ int main(){
   for(int p:{1,22,80,443,465,587,2525,3306,5432,6379,8080,27017,65535})check(!port_refused(p),"port allowed",std::to_string(p));
   check(port_refused(25),"port 25 refused");
   check(own_port_open(80) && own_port_open(443) && !own_port_open(22) && !own_port_open(25) && !own_port_open(5432) && !own_port_open(8080),"own address: only 80 and 443");
+  {
+    const std::string seen="fetch() refused: 10.99.0.2 resolves to 10.99.0.2, a private or reserved address (10.0.0.0/8). An operator can allow it with SB_EGRESS_ALLOW=10.99.0.2";
+    const std::string said=operator_hint(seen);
+    check(said.find("SB_EGRESS_ALLOW")==std::string::npos && said.find("'egress-allow 10.99.0.2'")!=std::string::npos && said.find("serve.conf.d")!=std::string::npos && said.rfind("fetch() refused: 10.99.0.2 resolves to 10.99.0.2, a private or reserved address (10.0.0.0/8).",0)==0,"the private-address hint names the config line, not the variable",said);
+    check(operator_hint(refusal_port(25))==refusal_port(25) && operator_hint("could not connect to 127.0.0.1")=="could not connect to 127.0.0.1" && operator_hint("x An operator can allow it with SB_EGRESS_ALLOW=")=="x An operator can allow it with SB_EGRESS_ALLOW=","a text without the hint (or with an odd one) is left as it is");
+    check(said.size()<500,"the hint keeps the text inside the 500 bytes the answer allows",std::to_string(said.size()));
+  }
   check(refusal_port(25).find("port 25")!=std::string::npos && refusal_port(25).find("HTTP email API")!=std::string::npos,"the port message says what to do");
 
   // The bucket: a burst of 200, then 50 a second.
