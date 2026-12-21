@@ -7,12 +7,12 @@
 // kit's decisions and refusals against a fake kit and a wrangler file.
 import { describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { PORFFOR_PACKAGES_COMMIT } from "../build/deps";
+import { dirname, join } from "node:path";
+import { PORFFOR_PACKAGES_COMMIT, ROOT } from "../build/deps";
 import { SPROUT_APP_LAYOUT_CONTRACT } from "../vendor/toolchain/a21/compile/sprout-app-abi";
-import { FORBIDDEN, RUNTIME_WRAP, expectedFileFor, kitName, pack, generationFile, generationFiles, buildPathsIn, normaliseBuildDetail } from "../build/kit";
+import { DRIVER_FILES, FORBIDDEN, RUNTIME_WRAP, expectedFileFor, kitName, pack, generationFile, generationFiles, buildPathsIn, normaliseBuildDetail } from "../build/kit";
 import {
   CompileRefusal,
   buildInfo,
@@ -674,6 +674,46 @@ describe("the packer's file set", () => {
   test("the forbidden paths are never part of the compile set", () => {
     for (const rel of ["native-host/native-host", "native-host/module-b.so", "native-host/libsprout-native.so", "src/sandbox-hardened.h", "deploy/x", "benchmarks/x", "prototype/x", "history/x", "app-0/c/porf.h"])
       expect(generationFile(rel)).toBe(rel === "app-0/c/porf.h");
+  });
+});
+
+describe("the driver files the kit carries", () => {
+  // Every relative module the compile driver loads must be in DRIVER_FILES, or a kit made from this tree dies at
+  // startup with `Cannot find module`. The set is derived from the source: the entry's static imports and
+  // re-exports, followed transitively inside the compile folder.
+  const COMPILE_DIR = "vendor/toolchain/a21/compile";
+  const specifiers = (text: string) =>
+    [...text.matchAll(/(?:^|[\s;}])(?:import|export)\b[^"'`;]*?\bfrom\s*["'](\.{1,2}\/[^"']+)["']|(?:^|[\s;])import\s*["'](\.{1,2}\/[^"']+)["']|\bimport\(\s*["'](\.{1,2}\/[^"']+)["']\s*\)/g)].map((m) => (m[1] ?? m[2] ?? m[3])!);
+  const reachable = (entry: string): string[] => {
+    const seen = new Set<string>();
+    const walk = (rel: string) => {
+      if (seen.has(rel)) return;
+      seen.add(rel);
+      for (const spec of specifiers(readFileSync(join(ROOT, rel), "utf8"))) {
+        const target = join(dirname(rel), spec);
+        if (!target.startsWith(`${COMPILE_DIR}/`)) continue;
+        const file = [target, `${target}.ts`, `${target}/index.ts`].find((candidate) => existsSync(join(ROOT, candidate)) && statSync(join(ROOT, candidate)).isFile());
+        if (file === undefined) throw new Error(`${rel} imports ${spec}, which is not a file`);
+        walk(file);
+      }
+    };
+    walk(entry);
+    return [...seen].sort();
+  };
+
+  test("the walk finds the modules the index re-exports", () => {
+    const modules = reachable(`${COMPILE_DIR}/index.ts`);
+    for (const name of ["app-abi", "c-text", "common-identity", "pack", "python-json", "scan", "sprout-app-abi"]) expect(modules).toContain(`${COMPILE_DIR}/${name}.ts`);
+  });
+
+  test("every module the compile index reaches is in DRIVER_FILES", () => {
+    const missing = reachable(`${COMPILE_DIR}/index.ts`).filter((rel) => !DRIVER_FILES.includes(rel));
+    expect(missing).toEqual([]);
+  });
+
+  test("every DRIVER_FILES entry exists in the repo and is listed once", () => {
+    for (const rel of DRIVER_FILES) expect(existsSync(join(ROOT, rel))).toBe(true);
+    expect(new Set(DRIVER_FILES).size).toBe(DRIVER_FILES.length);
   });
 });
 

@@ -71,12 +71,14 @@ export const DRIVER_FILES = [
   "build/link-app.ts",
   "build/split-unit.ts",
   "build/deps.ts",
+  "vendor/toolchain/a21/compile/app-abi.ts",
   "vendor/toolchain/a21/compile/c-text.ts",
   "vendor/toolchain/a21/compile/common-identity.ts",
   "vendor/toolchain/a21/compile/index.ts",
   "vendor/toolchain/a21/compile/pack.ts",
   "vendor/toolchain/a21/compile/python-json.ts",
   "vendor/toolchain/a21/compile/scan.ts",
+  "vendor/toolchain/a21/compile/sprout-app-abi.ts",
 ];
 
 // The source pipeline the kit compiles with is the runtime's own, not a copy: `@sproutboat/runtime`'s
