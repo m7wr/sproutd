@@ -3,6 +3,7 @@
 #include "internal/internal.h"
 #include "native-host-abi.h"
 #include "host-routes.h"
+#include "strict-number.h"
 #include "app-stats.h"
 #include "fork-guard.h"
 #include "config-dropin.h"
@@ -692,8 +693,8 @@ struct Worker:Peer {
     return true;
   }
   static void baseline_note(Worker* w,const char* arg,size_t length){
-    char* end=nullptr;const std::string n(arg,length);const unsigned long long pos=strtoull(n.c_str(),&end,10);
-    if(!end || *end){fprintf(stderr,"baseline: unreadable position\n");return;}
+    const std::string n(arg,length);uint64_t pos=0;
+    if(!parse_strict_u64(n,pos)){fprintf(stderr,"baseline: unreadable position\n");return;}
     // Only the store's confirmation proves the baselines are in the log, and only an app with the gate (SB_LTX_GATE) has it. Position 0 means "nothing to confirm", not "nothing is
     // confirmed here": for an app without the gate no marker is written whatever the runtime says (a runtime from before the fix wrote one at once for a gate-less app and a reseed then removed files).
     {const char* g=getenv("SB_LTX_GATE");if(!g || strcmp(g,"1")){fprintf(stderr,"baseline: the acknowledgement gate is off for this app: no marker\n");return;}}

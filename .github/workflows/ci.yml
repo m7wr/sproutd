@@ -212,6 +212,8 @@ jobs:
       # --- C++ header unit tests (self-contained, no build output, no root) ---
       - name: "C++ test: host route matching"
         run: c++ -std=c++17 -Wall -Wextra -Werror -o "$RUNNER_TEMP/host-routes-test" test/host-routes-test.cpp && "$RUNNER_TEMP/host-routes-test"
+      - name: "C++ test: strict number parsing"
+        run: c++ -std=c++17 -Wall -Wextra -Werror -o "$RUNNER_TEMP/strict-number-test" test/strict-number-test.cpp && "$RUNNER_TEMP/strict-number-test"
       - name: "C++ test: fork server path guard"
         run: c++ -std=c++17 -Wall -Wextra -Werror -o "$RUNNER_TEMP/fork-guard-test" test/fork-guard-test.cpp && "$RUNNER_TEMP/fork-guard-test"
       - name: "C++ test: config drop-ins"
@@ -483,7 +485,7 @@ jobs:
         run: |
           set -euo pipefail
           for t in \
-            host-routes-test fork-guard-test config-dropin-test state-root-test gate-client-test not-owner-test shard-test \
+            host-routes-test strict-number-test fork-guard-test config-dropin-test state-root-test gate-client-test not-owner-test shard-test \
             log-stamp-test egress-limit-test isolation-test parent-guard-test app-copies-test \
             sproutd-wrangler-test assets-serve-test listen-probe-test app-ports-test reply-rules-test body-hold-test; do
             c++ -std=c++17 -Wall -Wextra -g -O1 -fno-omit-frame-pointer \
