@@ -141,6 +141,42 @@ int main() {
     check(read("{\"name\": \"a\", \"limits\": {\"cpu_ms\": 10, \"subrequests\": 5}}", c, e) && c.notes.size() == 1 && c.notes[0].find("limits.subrequests") != std::string::npos, "an unapplied limit is said", join(c.notes));
     check(read("{\"name\": \"a\", \"browser\": {\"binding\": \"B\"}, \"workflows\": []}", c, e) && c.notes.size() == 2 && c.notes[0].find("no engine") != std::string::npos, "a product with no engine is noted", join(c.notes));
     check(nearest_field("ab").empty() && nearest_field("zzzzzz").empty(), "no suggestion for a short or a far word");
+    // Feed every row of field_table() to read_wrangler. Fields that validate their value shape
+    // (name, routes, route, workers_dev, assets) get a minimal valid value; the rest take `{}`
+    // (or `[]` for array-typed P fields).
+    struct Sample { const char* name; const char* value; };
+    const Sample samples[] = {
+      {"name", "\"a\""},
+      {"routes", "[]"},
+      {"route", "\"a.test/*\""},
+      {"workers_dev", "true"},
+      {"assets", "{\"directory\": \"public\"}"},
+      {"services", "[]"},
+      {"analytics_engine_datasets", "[]"},
+    };
+    auto sample_value = [&](const char* name) -> const char* {
+      for (const Sample& s : samples) if (strcmp(s.name, name) == 0) return s.value;
+      return "{}";
+    };
+    for (const FieldRow& r : field_table()) {
+      check(find_field(r.name) == &r, "find_field returns the row", r.name);
+      const std::string doc = std::string("{\"") + r.name + "\": " + sample_value(r.name) + "}";
+      e.clear();
+      if (r.kind == 'B' || r.kind == 'H') {
+        check(read(doc, c, e) && c.notes.empty(), "B/H field accepted quietly", std::string(r.name) + ": " + e + join(c.notes));
+      } else if (r.kind == 'U') {
+        check(read(doc, c, e) && c.notes.size() == 1 && c.notes[0].find(r.name) != std::string::npos, "U field accepted with note naming it", std::string(r.name) + ": " + e + join(c.notes));
+      } else if (r.kind == 'P') {
+        check(!read(doc, c, e) && e.find(r.name) != std::string::npos, "P field refused without --experimental", std::string(r.name) + ": " + e);
+        e.clear();
+        check(read(doc, c, e, "folder", experimental), "P field accepted with --experimental", std::string(r.name) + ": " + e);
+      } else if (r.kind == 'S') {
+        check(read(doc, c, e), "S field accepted with minimal value", std::string(r.name) + ": " + e);
+      }
+      const std::string bad = std::string(r.name) + "x";
+      e.clear();
+      check(!read("{\"" + bad + "\": {}}", c, e) && e.find("unknown field") != std::string::npos && e.find(bad) != std::string::npos, "unknown suffix refused", bad + ": " + e);
+    }
   }
   // assets: the block the frontend serves from. The working parts need no --experimental; the half-working subfields do.
   {
