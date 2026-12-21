@@ -1,0 +1,6 @@
+{
+  "build/a21/prepare-dynamic-template.ts": "c105eeec585b54648c478ab415ed86ce8dfdc0f99507b87a998762aa21e21405",
+  "build/a21/interface.ts": "28ee684c5332da6c66bd4ebbac13d344eb634334f79b1944c004027698794eb4",
+  "vendor/toolchain/a21/compile/app-abi.ts": "61ef2460fe53333ffa239162c47fb1f419dfa941f44b29c1726dd40952ebe9ef",
+  "vendor/toolchain/a21/compile/sprout-app-abi.ts": "079054b6695a3262d6847490bb81ecd5ba4634790b9539fe1b25d45c38a2cf70"
+}
