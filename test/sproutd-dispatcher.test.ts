@@ -211,12 +211,58 @@ test("unchanged source compiles nothing, even with no bun; a change compiles aga
   expect(readFileSync(join(p, ".sproutboat/build/sproutd/module.so"), "utf8")).not.toContain("// edited");
 });
 
-test("the kit's version is part of the hash: a new kit compiles again", () => {
+test("a kit manifest with no abi/compileIdentity falls back to hashing the whole manifest: a new one compiles again", () => {
   const l = layout();
   project(l.dir, "visits");
   run(l, ["serve", "./visits"]);
   writeFileSync(join(l.kit, "manifest.json"), `{"version":"2026.12.11"}\n`);
   expect(run(l, ["serve", "./visits"]).err).toMatch(COMPILED("visits"));
+  expect(compiles(l)).toBe(2);
+});
+
+test("design 069: a build-id-only kit release reuses the build and kit cache; an app ABI or compiler/driver change compiles again", () => {
+  const l = layout();
+  const manifest = (extra: Record<string, string>) =>
+    JSON.stringify({ version: "2026.12.10", abi: "a".repeat(64), compileIdentity: "c".repeat(64), buildId: "b".repeat(64), ...extra }) + "\n";
+  writeFileSync(join(l.kit, "manifest.json"), manifest({}));
+  project(l.dir, "visits");
+  expect(run(l, ["serve", "./visits"]).err).toMatch(COMPILED("visits"));
+  expect(compiles(l)).toBe(1);
+  const cache = () => readFileSync(l.log + ".cache", "utf8");
+  const firstCache = cache();
+  // The next release changes only its date and build id: same app ABI, same compiler/driver identity -> no compile.
+  writeFileSync(join(l.kit, "manifest.json"), manifest({ version: "2026.12.11", buildId: "d".repeat(64) }));
+  expect(run(l, ["serve", "./visits"]).err).toBe("");
+  expect(compiles(l)).toBe(1);
+  // A needed compile on the new kit reuses the same kit cache directory (Zig, BearSSL headers, admission results).
+  writeFileSync(join(l.dir, "visits/src/index.js"), "export default { fetch() { return new Response('edited') } }");
+  expect(run(l, ["serve", "./visits"]).err).toMatch(COMPILED("visits"));
+  expect(cache()).toBe(firstCache);
+  // A changed app ABI compiles again and keys a different kit cache directory.
+  writeFileSync(join(l.kit, "manifest.json"), manifest({ version: "2026.12.11", buildId: "d".repeat(64), abi: "e".repeat(64) }));
+  expect(run(l, ["serve", "./visits"]).err).toMatch(COMPILED("visits"));
+  const abiCache = cache();
+  expect(abiCache).not.toBe(firstCache);
+  // A changed compiler/driver identity compiles again too, with another kit cache directory.
+  writeFileSync(join(l.kit, "manifest.json"), manifest({ version: "2026.12.11", buildId: "d".repeat(64), abi: "e".repeat(64), compileIdentity: "f".repeat(64) }));
+  expect(run(l, ["serve", "./visits"]).err).toMatch(COMPILED("visits"));
+  expect(cache()).not.toBe(abiCache);
+  expect(compiles(l)).toBe(4);
+});
+
+test("design 069: an x86-64 kit and an arm64 kit with the same app ABI and compiler/driver identity do not share built modules or the kit cache", () => {
+  const l = layout();
+  const manifest = (extra: Record<string, string>) =>
+    JSON.stringify({ version: "2026.12.10", abi: "a".repeat(64), compileIdentity: "c".repeat(64), buildId: "b".repeat(64), ...extra }) + "\n";
+  writeFileSync(join(l.kit, "manifest.json"), manifest({ target: "x86_64-linux-gnu.2.31" }));
+  project(l.dir, "visits");
+  expect(run(l, ["serve", "./visits"]).err).toMatch(COMPILED("visits"));
+  const cache = () => readFileSync(l.log + ".cache", "utf8");
+  const x86Cache = cache();
+  expect(compiles(l)).toBe(1);
+  writeFileSync(join(l.kit, "manifest.json"), manifest({ target: "aarch64-linux-gnu.2.31" }));
+  expect(run(l, ["serve", "./visits"]).err).toMatch(COMPILED("visits"));
+  expect(cache()).not.toBe(x86Cache);
   expect(compiles(l)).toBe(2);
 });
 

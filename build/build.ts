@@ -26,6 +26,7 @@ import { createHash } from "node:crypto";
 import { join, resolve } from "node:path";
 import { A21_LINE_CHANNEL } from "./a21/base";
 import { ROOT, TARGET, TARGET_ARCH } from "./deps";
+import { generationProvenance } from "./kit";
 import { chooseProvider, recordedProvider } from "./provider";
 import { repinNativeHostOpen } from "./repin";
 
@@ -52,11 +53,22 @@ const step = (name: string, command: string[]) => {
 };
 const generation = join(out, "generation");
 if (hostOnly && !existsSync(join(generation, "manifest.json"))) throw new Error(`--host-only needs an existing generation in ${out}`);
-/** Print the four digests with matchesExpected (null: the channel has no expected file); exit 1 on a difference unless --allow-new. */
+/**
+ * Print the four digests with matchesExpected (null: the channel has no expected file); exit 1 on a difference unless --allow-new.
+ * `abi` is the app ABI; `buildId` and `layoutContract` are printed and pinned when the generation manifest carries them
+ * (provenance only, never compared against modules).
+ */
 function verify(): never {
-  const abi = JSON.parse(readFileSync(join(generation, "manifest.json"), "utf8")).abi as string;
+  const provenance = generationProvenance(generation);
   const sha = (f: string) => createHash("sha256").update(readFileSync(join(generation, "native-host", f))).digest("hex");
-  const got = { abi, "module-a.so": sha("module-a.so"), "libsprout-native.so": sha("libsprout-native.so"), "native-host": sha("native-host") };
+  const got: { abi: string; buildId?: string; layoutContract?: number; "module-a.so": string; "libsprout-native.so": string; "native-host": string } = {
+    abi: provenance.abi,
+    ...(provenance.buildId !== undefined ? { buildId: provenance.buildId } : {}),
+    ...(provenance.layoutContract !== undefined ? { layoutContract: provenance.layoutContract } : {}),
+    "module-a.so": sha("module-a.so"),
+    "libsprout-native.so": sha("libsprout-native.so"),
+    "native-host": sha("native-host"),
+  };
   const file = EXPECTED[channel];
   // The private build compiles the closed sandbox provider in (src/sandbox-hardened.h, build/a21/build-native-host.ts passes
   // -DSPROUTD_PROVIDER_HEADER) and its native-host is the pinned `generation` one. The open build links the open provider alone, so its
@@ -69,7 +81,7 @@ function verify(): never {
     console.error(`the generation records provider ${recorded ?? "none"} but this build chose ${provider}: rebuild the host (SPROUTD_PROVIDER=${provider})`);
     process.exit(1);
   }
-  const pins = file && existsSync(join(ROOT, file)) ? (JSON.parse(readFileSync(join(ROOT, file), "utf8")) as { generation?: Record<string, string>; "native-host-open"?: string }) : null;
+  const pins = file && existsSync(join(ROOT, file)) ? (JSON.parse(readFileSync(join(ROOT, file), "utf8")) as { generation?: Record<string, string | number>; "native-host-open"?: string }) : null;
   const expected = pins?.generation ?? null;
   const want = expected ? { ...expected } : null;
   if (want && openBuild) want["native-host"] = pins?.["native-host-open"] ?? "unpinned-open-build";

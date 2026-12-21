@@ -51,11 +51,18 @@ export type Refusal = { reason: string; field: string };
 /** The kit manifest, written by build/kit.ts. Paths are relative to the kit root, `/`-separated. */
 export type KitManifest = {
   version: string;
+  /** The 64-hex app ABI modules compile against (design 069). The 8-hex generation tag is its first 8 digits. */
   abi: string;
+  /** Optional build provenance from the generation manifest: never compared against modules. */
+  buildId?: string;
+  /** Optional SproutAppV1 layout contract version from the generation manifest: validated as a positive integer, printed, never compared. */
+  layoutContract?: number;
+  /** The compiler/driver identity of the kit's files (build/kit.ts compileIdentity): the local build cache keys on it with `abi`. */
+  compileIdentity?: string;
   /** The Zig target the kit's modules are linked for (build/deps.ts TARGETS). Kits from before the arm64 build have none: x86-64. */
   target?: string;
   /** The generation's four digests, from the release's inputs/expected.json (inputs/expected-aarch64.json in the arm64 kit). */
-  generationDigests: Record<string, string>;
+  generationDigests: Record<string, string | number>;
   /** The lane the entry runs in: bun, >= the version it needs. */
   runtime: string;
   /** Deploy machines this one tarball serves (Zig is fetched per host at first use). */
@@ -123,6 +130,12 @@ export function checkKit(kitRoot: string): KitManifest {
   if (!isString(manifest.version) || !/^\d{4}\.\d{2}\.\d{2}(\.[1-9]\d*)?(-rc\.[1-9]\d*)?$/.test(manifest.version))
     refuse("kit", `${path}: version is not a date version (YYYY.MM.DD[.N][-rc.K])`);
   if (!isString(manifest.abi) || !/^[0-9a-f]{64}$/.test(manifest.abi)) refuse("kit", `${path}: abi is not a SHA-256`);
+  if (manifest.buildId !== undefined && (!isString(manifest.buildId) || !/^[0-9a-f]{64}$/.test(manifest.buildId)))
+    refuse("kit", `${path}: buildId is not a SHA-256`);
+  if (manifest.layoutContract !== undefined && (!Number.isInteger(manifest.layoutContract) || manifest.layoutContract < 1))
+    refuse("kit", `${path}: layoutContract is not a positive integer (the SPROUT_APP_LAYOUT_CONTRACT number of sprout-app-abi.h)`);
+  if (manifest.compileIdentity !== undefined && (!isString(manifest.compileIdentity) || !/^[0-9a-f]{64}$/.test(manifest.compileIdentity)))
+    refuse("kit", `${path}: compileIdentity is not a SHA-256`);
   if (!Array.isArray(manifest.hostTargets) || manifest.hostTargets.length === 0)
     refuse("kit", `${path}: hostTargets is empty`);
   if (manifest.target !== undefined && !KIT_TARGETS.includes(manifest.target as string))
@@ -162,6 +175,23 @@ export function checkKit(kitRoot: string): KitManifest {
       "kit",
       `the kit does not match its manifest.json, so it may have been edited or truncated: ${head}${more}. Download sproutd-kit-${manifest.version}${manifest.target?.startsWith("aarch64") ? "-linux-arm64" : ""}.tar.gz again`,
     );
+  }
+  // The generation manifest inside the kit is the source of the app ABI: it must agree with the kit's own `abi`, and any
+  // buildId/layoutContract the kit repeats must agree with it too (an old kit manifest without them is still accepted).
+  try {
+    const parsed: unknown = JSON.parse(readFileSync(join(kitRoot, "generation/manifest.json"), "utf8"));
+    if (!isObject(parsed)) refuse("kit", "generation/manifest.json is not a JSON object");
+    const genAbi = parsed.abi;
+    if (!isString(genAbi) || !/^[0-9a-f]{64}$/.test(genAbi)) refuse("kit", "generation/manifest.json has no 64-hex abi");
+    if (genAbi !== manifest.abi)
+      refuse("kit", `generation/manifest.json is for app abi ${genAbi.slice(0, 8)}, but the kit manifest says ${manifest.abi.slice(0, 8)}`);
+    for (const key of ["buildId", "layoutContract"] as const) {
+      if (manifest[key] !== undefined && parsed[key] !== undefined && manifest[key] !== parsed[key])
+        refuse("kit", `generation/manifest.json ${key} does not match the kit manifest`);
+    }
+  } catch (error) {
+    if (error instanceof CompileRefusal) throw error;
+    refuse("kit", `generation/manifest.json is not JSON: ${String(error).slice(0, 200)}`);
   }
   return manifest!;
 }

@@ -12,6 +12,12 @@ use crate::record::AppRecord;
 use crate::{active_of, str_of, Adapter};
 use serde_json::{json, Value};
 
+/// An 8-hex ABI tag: the first 8 lowercase hex digits of the generation's 64-hex app ABI (`manifest.json` `"abi"`).
+/// A whole 64-hex app ABI or a 64-hex build id is not a tag; the agent never sees build ids, which are provenance only.
+pub(crate) fn is_abi_tag(abi: &str) -> bool {
+    abi.len() == 8 && abi.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
 /// How one app's module for an ABI stands on this host.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Staged {
@@ -57,11 +63,7 @@ impl Adapter {
             }
         }
         let lines = self.admin.command(&["abi"]).await?;
-        let abi = lines
-            .last()
-            .and_then(|l| l.strip_prefix("ok abi "))
-            .filter(|a| a.len() == 8 && a.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)))
-            .map(String::from);
+        let abi = lines.last().and_then(|l| l.strip_prefix("ok abi ")).filter(|a| is_abi_tag(a)).map(String::from);
         *self.host_abi.lock().unwrap() = Some((id, abi.clone()));
         Ok(abi)
     }
@@ -161,5 +163,23 @@ impl Adapter {
             }
         }
         Ok(json!({ "abi": abi, "host_abi": host_abi, "results": results }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_abi_tag;
+
+    #[test]
+    fn abi_tags_are_the_eight_hex_app_abi_prefix_never_the_64_hex_abi_or_a_build_id() {
+        assert!(is_abi_tag("12eb3d78"));
+        assert!(is_abi_tag("00000000"));
+        assert!(is_abi_tag("abcdef09"));
+        assert!(!is_abi_tag("12EB3D78"), "a tag is lowercase hex");
+        assert!(!is_abi_tag(&"a".repeat(64)), "a 64-hex app ABI is not a tag");
+        assert!(!is_abi_tag(&"b".repeat(64)), "a 64-hex build id is not an app ABI tag");
+        assert!(!is_abi_tag("12eb3d7"), "7 hex is not a tag");
+        assert!(!is_abi_tag("12eb3d789"), "9 hex is not a tag");
+        assert!(!is_abi_tag("zzzzzzzz"), "non-hex is not a tag");
     }
 }
