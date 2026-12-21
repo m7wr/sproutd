@@ -673,10 +673,10 @@ test("SPROUTD_TARGET, SPROUTD_LINK_SPLIT_KB and SPROUTD_ZIG change the module, s
     writeFileSync(z, `#!/bin/sh\n[ "$1" = version ] && { echo ${version}; exit 0; }\nexit 1\n`);
     chmodSync(z, 0o755);
   };
-  mkzig("0.16.0");
+  mkzig("0.17.1");
   expect(run(l, ["serve", "./visits"], { SPROUTD_ZIG: z }).err).toMatch(COMPILED("visits"));
   expect(run(l, ["serve", "./visits"], { SPROUTD_ZIG: z }).err).toBe("");
-  mkzig("0.16.1");
+  mkzig("0.17.2");
   expect(run(l, ["serve", "./visits"], { SPROUTD_ZIG: z }).err).toMatch(COMPILED("visits"));
   expect(compiles(l)).toBe(5);
 });
