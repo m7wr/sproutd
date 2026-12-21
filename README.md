@@ -3,7 +3,7 @@
 > [!WARNING]
 > **sproutd is alpha.** Use it for small apps you trust on one Linux x86-64 or arm64 server with glibc. Do not use it yet for untrusted code, large server-rendered frameworks, CPU-heavy workloads (about 2.7 times workerd's time), or apps that need the unsupported features below.
 >
-> Partial or limited (full table: [COMPATIBILITY.md](COMPATIBILITY.md)): compatibility breadth (35 of 41 Cloudflare Workers examples and 8 of 26 real templates and Hono apps match workerd), `nodejs_compat` (a subset of Node modules), static assets (by default; `_headers`, `_redirects`, `.assetsignore` and `base_path` still need `--experimental`), the Cache API, `HTMLRewriter`, Analytics Engine, streams, and computed `import()`/`require()`. Not supported: WebAssembly, `eval`/`new Function`, CommonJS entries, `XMLHttpRequest`, image resizing, Workflows, Tail Workers, Secrets Store, Containers, Browser Rendering, Hyperdrive, Workers VPC (`vpc_services`, `vpc_networks`), Vectorize, Workers AI and Email. Static data is limited to 526,128 bytes per app.
+> Partial or limited (full table: [COMPATIBILITY.md](COMPATIBILITY.md)): compatibility breadth (35 of 41 Cloudflare Workers examples and 8 of 26 real templates and Hono apps match workerd), `nodejs_compat` (a subset of Node modules), static assets (by default; `_headers`, `_redirects`, `.assetsignore` and `base_path` are refused without `--experimental`, and not applied with it), the Cache API, `HTMLRewriter`, Analytics Engine, streams, and computed `import()`/`require()`. Not supported: WebAssembly, `eval`/`new Function`, CommonJS entries, `XMLHttpRequest`, image resizing, Workflows, Tail Workers, Secrets Store, Containers, Browser Rendering, Hyperdrive, Workers VPC (`vpc_services`, `vpc_networks`), Vectorize, Workers AI and Email. Static data is limited to 526,128 bytes per app.
 >
 > Report bugs at [Issues](https://github.com/sproutboat/sproutd/issues). Report security problems privately as [SECURITY.md](SECURITY.md) describes (`security@sproutboat.com`).
 
@@ -27,8 +27,8 @@ memory.
 ## Install
 
 On Linux x86-64 with glibc (sproutd and the Bun it compiles with are glibc programs: Alpine and
-other musl systems, and NixOS without nix-ld, are not supported), with `curl`, `tar` and `unzip`
-(`unzip` is not needed with `--no-bun`). Linux arm64 is supported on the same terms: the same command installs it there, and the files are
+other musl systems, and NixOS without nix-ld, are not supported), with `curl`, `tar`, `tr`, `sed` and `sha256sum` or `shasum`, and `unzip`
+(`unzip` is not needed with `--no-bun`). `--prefix DIR` must be an absolute path. Linux arm64 is supported on the same terms: the same command installs it there, and the files are
 `sproutd-VERSION-linux-arm64.tar.gz` and `sproutd-kit-VERSION-linux-arm64.tar.gz`. To run sproutd in a container instead, see
 [Run with Docker or Podman](#run-with-docker-or-podman).
 
@@ -143,7 +143,7 @@ Apps are routed by host name, so the address `http://127.0.0.1:8787/` on its own
 `sproutd serve` takes a project (its directory or its `wrangler.json`, `wrangler.jsonc` or
 `wrangler.toml`), a folder of projects, or apps compiled already. It compiles each project
 whose source changed into `PROJECT/.sproutboat/build/sproutd/` (builds are also kept by
-source hash in `~/.cache/sproutd/apps/`, so a restart with unchanged source starts at once; files the app imports from outside its folder, such as a monorepo's `../shared`, count as source),
+source hash in `${XDG_CACHE_HOME:-~/.cache}/sproutd/apps/`, so a restart with unchanged source starts at once; files the app imports from outside its folder, such as a monorepo's `../shared`, count as source),
 then serves. It listens on `127.0.0.1:8787` by default. State (KV, D1, R2, Durable Objects)
 lives in `PROJECT/.wrangler/state/sproutd/`, and secrets come from `.dev.vars` and
 `secrets.env` beside the wrangler file.
@@ -161,7 +161,7 @@ when `inotifywait` (the `inotify-tools` package, Linux; optional) is installed, 
 not or when `SPROUTD_WATCH=poll` is set (network folders send no change events). Folders reached through symlinks are
 not watched by `inotifywait`; a slower poll still picks them up.
 
-Projects compile one at a time, or two at once when the host has about 2.5 GiB of memory to spare: the lower of `MemAvailable` and the cgroup memory limit, read from `/proc` and `/sys/fs/cgroup` on Linux. Two compiles at once peak at about 2 GiB, which a 1-2 GiB VPS cannot give. When neither can be read (macOS), it is one. `SPROUTD_WATCH_JOBS=N` sets it, and `--verbose` prints the number chosen.
+With `--watch`, projects compile one at a time, or two at once when the host has about 2.5 GiB of memory to spare: the lower of `MemAvailable` and the cgroup memory limit, read from `/proc` and `/sys/fs/cgroup` on Linux. Two compiles at once peak at about 2 GiB, which a 1-2 GiB VPS cannot give. When neither can be read (macOS), it is one. `SPROUTD_WATCH_JOBS=N` sets it, and `--verbose` prints the number chosen. A plain `sproutd serve` compiles its projects one at a time before it starts the daemon.
 
 A compile error prints the kit's reason (with the file and line when the compiler gives one)
 and a link to [COMPATIBILITY.md](COMPATIBILITY.md), and exits non-zero.
@@ -197,7 +197,7 @@ total (sproutd + 1 app awake): 41.3 MiB
 
 MEMORY is the app's proportional set size (PSS) from `/proc/PID/smaps_rollup`, the figure the idle rows of
 the benchmarks use; PID and MEMORY are empty while the app is asleep. The total adds the launcher, the daemon, the fork
-server and the awake apps. `--verbose` adds each app's version and hostnames and a closing `ok N` line, and `--json`
+server and the awake apps. `--verbose` adds each app's version, its own port (`dev.port`) and hostnames and a closing `ok N` line, and `--json`
 prints one JSON document with every field.
 
 `sproutd serve -h` lists every option and every wrangler field it reads. Full details are in
@@ -228,7 +228,7 @@ to 8 requests at once. While one waits on `fetch()` or a timer, the others keep 
 ## Supported features and gaps
 
 sproutd runs Workers-style apps: `fetch`, `Request` and `Response`, `Headers`, streams,
-WebSockets, KV, D1, R2, Durable Objects, queues, cron, `waitUntil`, static assets (by default; `_headers`, `_redirects` and `.assetsignore` need `--experimental`) and a
+WebSockets, KV, D1, R2, Durable Objects, queues, cron, `waitUntil`, static assets (by default; `_headers`, `_redirects`, `.assetsignore` and `assets.base_path` are refused without `--experimental`, and not applied with it) and a
 working `crypto.subtle`. It passes 35 of 41 Cloudflare examples (34 with strict rules).
 
 Gaps today:
@@ -265,8 +265,9 @@ The full table is in [COMPATIBILITY.md](COMPATIBILITY.md).
 ### Known issues
 
 - **Unknown keys in a Wrangler file are refused.** Wrangler only warns about a key it does not
-  know; sproutd refuses it at compile (exit status 2), and `sproutd serve` skips such an app
-  with one `unknown field` line in its log
+  know; sproutd refuses it at compile (exit status 2). For an app that is already compiled, `sproutd serve` skips it
+  with one `unknown field` line in its log, and the other apps start; when `sproutd serve` has to compile the project,
+  it exits 1 before it starts the daemon
   ([#24](https://github.com/sproutboat/sproutd/issues/24)). Workaround: remove the key.
 
 ## Memory and speed
@@ -300,7 +301,7 @@ bun build/build.ts out/gen
 ```
 
 This builds the daemon (`native-host`) and the shared runtime into
-`out/gen/generation/native-host/` from pinned inputs: Zig, BearSSL, SQLite and the patched
+`out/gen/generation/native-host/` from pinned inputs: Zig, BearSSL, SQLite, uWebSockets (with the toolchain's patches) and the patched
 Porffor alpha 28 tree. It checks the result against known hashes.
 
 The build needs the patched Porffor tarball, which comes from the public
@@ -324,7 +325,7 @@ To put it behind a host name on a server, read [docs/exposing.md](docs/exposing.
 | `src/` | The daemon |
 | `build/` | Building the runtime and compiling app modules |
 | `test/` | Smoke tests, security proofs and benchmarks (run on Linux) |
-| `docs/` | operations, bindings, websockets, exposing |
+| `docs/` | operations, bindings, websockets, exposing, container, kit, telemetry, prepublish, glossary |
 | `conformance/` | JavaScript conformance cases compared with workerd |
 | `inputs/`, `vendor/` | Pinned inputs, with origins in `inputs/PROVENANCE.md` |
 
