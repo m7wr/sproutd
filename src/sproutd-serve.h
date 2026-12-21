@@ -149,7 +149,7 @@ static bool ok_reply(const std::string& reply) { return !reply.compare(0, 2, "ok
 struct Desired {
   std::string id, dir, module, wrangler;
   std::string release;  // the release directory's name when the app is served from `current/` (empty for the flat layout)
-  std::vector<std::string> routes, services, notes;
+  std::vector<std::string> routes, services, notes, alerts;  // alerts: notes that are said without --verbose
   std::string assets;  // the daemon's config token for the app's static assets (assetsrv::encode), empty for none
   // The app's environment (wrangler vars, .dev.vars, secrets.env, merged: the daemon's secrets file as text; empty for none).
   std::string env_text;
@@ -254,6 +254,7 @@ static bool read_app(const std::string& dir, const std::string& wrangler_overrid
   d.cpu_ms = c.cpu_ms;
   d.port = c.dev_port;
   d.notes = c.notes;
+  d.alerts = c.alerts;
   // The environment: the file's string vars, then .dev.vars (Wrangler's local secrets file), then secrets.env (the daemon's format), later ones winning.
   sproutd::EnvList vars = c.vars, dev_vars, secrets_env;
   const std::string dev_path = dir + "/.dev.vars", secrets_path = dir + "/secrets.env";
@@ -482,7 +483,10 @@ struct Serve {
 
   void report(const Scan& s) {
     for (const auto& p : s.problems) if (reported.insert(p).second) say("skipped: " + p);
-    for (const auto& [id, d] : s.apps) for (const auto& n : d.notes) if (reported.insert(id + ": " + n).second && o.verbose) say(id + ": " + n);
+    for (const auto& [id, d] : s.apps) {
+      for (const auto& n : d.alerts) if (reported.insert(id + ": " + n).second) say(id + ": " + n);
+      for (const auto& n : d.notes) if (reported.insert(id + ": " + n).second && o.verbose) say(id + ": " + n);
+    }
   }
 
   // ---- watching ----
@@ -1175,7 +1179,7 @@ static std::string fields_help() {
   list("  served from the file (read at serve time; binding names are checked against build.json):", 'S');
   list("  taken by the build (the compiled module carries them; serve has nothing to do):", 'B');
   list("  meaningless when self-hosted (accepted quietly):", 'H');
-  list("  no engine here (the build refuses them; serve takes only an app already compiled that names one, and says so at start with --verbose):", 'U');
+  list("  no engine here (the build refuses them; serve takes only an app already compiled that names one, and says so at start: vpc_services and vpc_networks always, the others with --verbose):", 'U');
   out += "  partly served: need --experimental, and an app that uses one without the flag is refused:\n";
   for (const auto& r : sproutd::field_table()) if (r.kind == 'P') out += std::string("    ") + r.name + ": " + r.caveat + "\n";
   for (const auto& r : sproutd::field_table()) if (r.kind == 'S' && r.caveat[0]) out += std::string("  note: ") + r.name + ": " + r.caveat + "\n";

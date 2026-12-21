@@ -316,6 +316,7 @@ struct AppConfig {
   long cpu_ms = -1;                 // limits.cpu_ms, -1 when unset
   std::vector<std::string> services;  // BINDING=APP for each service binding
   std::vector<std::string> notes;     // what the file says that serve does not do (one line each)
+  std::vector<std::string> alerts;    // the same kind of line, said at every start, not only with --verbose (vpc_services, vpc_networks)
   std::vector<std::pair<std::string, std::string>> vars;       // `vars` whose value is a string: NAME, value (file order). Reach the app as its environment.
   std::vector<std::pair<std::string, std::string>> vars_json;  // the other `vars` (numbers, booleans, objects): NAME, compact JSON. Only a build can carry them.
   BindingNames bindings;
@@ -540,8 +541,13 @@ inline bool read_wrangler(const std::string& text, const std::string& fallback_n
     std::sort(kind->begin(), kind->end());
     kind->erase(std::unique(kind->begin(), kind->end()), kind->end());
   }
-  for (const FieldRow& row : field_table())
-    if (row.kind == 'U' && root.get(row.name)) out.notes.push_back(std::string("`") + row.name + "` is declared, and this daemon has no engine for it" + (row.caveat[0] ? std::string(": ") + row.caveat : ""));
+  for (const FieldRow& row : field_table()) {
+    if (row.kind != 'U' || !root.get(row.name)) continue;
+    const std::string said = std::string("`") + row.name + "` is declared, and this daemon has no engine for it";
+    // An app that reads one of these bindings fails with `Cannot get property of null` and no field name, so the start says it without --verbose.
+    if (!strcmp(row.name, "vpc_services") || !strcmp(row.name, "vpc_networks")) out.alerts.push_back(said + ": the binding is undefined in the app");
+    else out.notes.push_back(said + (row.caveat[0] ? std::string(": ") + row.caveat : ""));
+  }
   if (const Json* t = root.get("triggers")) {
     if (const Json* crons = t->get("crons")) if (crons->type == Json::Arr) for (const Json& c : crons->a) if (c.type == Json::Str) out.crons.push_back(c.s);
   }

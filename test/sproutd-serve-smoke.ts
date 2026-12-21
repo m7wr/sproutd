@@ -894,6 +894,28 @@ try {
   check("a bad option is refused as before, and --verbose is a known option", bad.status === 2 && bad.stderr.includes("unknown option --bogus") && /--verbose/.test(spawnSync(sproutd, ["serve", "-h"], { encoding: "utf8", timeout: 20000 }).stdout), bad.stderr.slice(0, 200));
 }
 
+// ---- 13b. a compiled app that declares vpc_services or vpc_networks: said at every start, not only with --verbose ----
+// The daemon has no engine for them, and the app reads the binding as undefined (`Cannot get property of null`, no field name), so the start names the field.
+// The other fields with no engine (hyperdrive here) stay behind --verbose.
+{
+  const root = join(scratch, "apps-vpc");
+  app(root, "vpcapp", "vpc v1", `{"name": "vpcapp", "routes": ["vpcapp.test/*"], "vpc_services": [{"binding": "VPC", "service_id": "x"}], "vpc_networks": [{"binding": "NET", "tunnel_id": "y"}], "hyperdrive": [{"binding": "DB", "id": "z"}]}`);
+  const q = await serve(["--default-output", "--rescan-ms", "200"], root);
+  try {
+    const text = q.stderr();
+    check("without --verbose the start names vpc_services and vpc_networks, once each",
+      text.split("sproutd: vpcapp: `vpc_services` is declared, and this daemon has no engine for it: the binding is undefined in the app\n").length === 2 && text.split("sproutd: vpcapp: `vpc_networks` is declared, and this daemon has no engine for it: the binding is undefined in the app\n").length === 2, text.slice(0, 600));
+    check("without --verbose the other fields with no engine stay quiet", !text.includes("hyperdrive"), text.slice(0, 600));
+    check("the app still answers", (await get(q.port, "vpcapp.test", "/")).body === "vpc v1");
+  } finally { await q.stop().catch(() => 0); }
+  const v = await serve(["--rescan-ms", "200"], root);  // serve() adds --verbose
+  try {
+    const text = v.stderr();
+    check("--verbose adds the hyperdrive note and does not say the vpc fields twice",
+      /^sproutd: vpcapp: `hyperdrive` is declared, and this daemon has no engine for it$/m.test(text) && text.split("`vpc_services` is declared").length === 2, text.slice(0, 600));
+  } finally { await v.stop().catch(() => 0); }
+}
+
 // ---- 14. releases (apps/NAME/current -> releases/TS), reload of one app, the daemon's probation ----
 // The box layout of docs/operations.md section 6: an app folder holds releases/TS/ (module.so, wrangler.jsonc, ...), a `current` link to one of them and, outside the releases,
 // secrets.env. serve reads the link; a code deploy is a new release and a switch of the link; POST /reload/ID answers after the swap with the app's row.
