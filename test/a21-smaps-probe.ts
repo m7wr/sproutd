@@ -33,7 +33,10 @@ mkdirSync(join(scratch, "state"), { recursive: true });
 for (const name of ["module-a.so", "libsprout-native.so"]) symlinkSync(join(runtime, name), join(scratch, name));
 let command: string[];
 if (dynamic) {
-  for (let i = 0; i < count; i++) symlinkSync(join(runtime, `app-${i}.so`), join(scratch, `slot-${i}.so`));
+  for (let i = 0; i < count; i++) {
+    symlinkSync(join(runtime, `app-${i}.so`), join(scratch, `slot-${i}.so`));
+    writeFileSync(join(scratch, `secrets-${i}.env`), ""); // the fork server refuses a named secrets file that is not a regular file, and the dynamic layout names secrets-N.env for every slot
+  }
   command = [join(runtime, "native-host"), String(count), "0", scratch, "--dynamic-template"];
 } else {
   const lines = [`runtime ${scratch}`, "state apps", `port ${port}`];
