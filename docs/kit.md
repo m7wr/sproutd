@@ -142,7 +142,7 @@ default is `<kit>/.zig/`, so the kit must be writable unless `--cache` is given.
 
 ```
 sproutd-kit-<version>/
-  manifest.json      { version, abi, buildId?, layoutContract?, target, compileIdentity, generationDigests, runtime, hostTargets, files: { path: sha256 } }
+  manifest.json      { version, abi, interfaceSha256, buildId?, layoutContract?, target, compileIdentity, generationDigests, runtime, hostTargets, files: { path: sha256 } }
   compile            the entry (kit/compile.ts; run it with bun)
   LICENSE, NOTICE    how the kit may be copied: sproutd's Apache-2.0 text, and the notices of the
                      third-party code inside (Porffor, BearSSL, and the runtime files from the
@@ -214,12 +214,13 @@ across hosts depends on the toolchains and is not claimed.
 {
   "version": "2026.12.22",
   "abi": "3e9dad53…",
+  "interfaceSha256": "5d02c1e8…",
   "buildId": "7a1c9f02…",
   "layoutContract": 2,
   "target": "x86_64-linux-gnu.2.31",
   "compileIdentity": "b41e0c77…",
   "generationDigests": {
-    "abi": "…", "buildId": "…", "layoutContract": "…",
+    "abi": "…", "interfaceSha256": "…", "buildId": "…", "layoutContract": 2,
     "module-a.so": "…", "libsprout-native.so": "…", "native-host": "…"
   },
   "runtime": "bun>=1.3",
@@ -234,11 +235,19 @@ with the same app ABI and no other. The 8-hex generation tag is the first 8 hex
 digits of `abi`.
 
 Design 069 splits what changed underneath from what app code depends on. `abi`
-is the 64-hex app ABI: Porffor series/commit and `porf.h`, the shared symbol
-declarations and calling convention, the builtin index table, `app-0/interface.json`
-and the `SproutAppV1` layout contract. `buildId` (64 hex) is the build provenance:
-prelude, shared C files, shared data/static ranges, common bases, common function
-count/list and common data/zero/name ends. `buildId` is never compared against
+is the 64-hex app ABI: the sha256 of the generation's `app-0/app-abi.json`, which
+holds the sha256 of `app-0/interface.json` (also the manifest's `interfaceSha256`),
+the Porffor series and upstream commit, the sha256 of `porf.h` and
+`sprout-app-abi.h`, the `SproutAppV1` layout constants and calling convention, and
+the export table: the functions of the compiler-owned units (builtins, tz, intl,
+temporal) with their C prototypes, flags and lengths in link order, the builtins
+data image and zero size, and every global an app can name with its C type. The
+compile refuses an app whose own code declares a symbol outside the export table
+(an extern global, a function of another unit or a unit base), so a module can
+only bind to what `abi` covers. The kit refuses an `app-0/app-abi.json` whose
+sha256 is not `abi`. `buildId` (64 hex) is the build provenance: prelude,
+shared C files, shared data/static ranges, common bases, common function
+count/list, common data/zero/name ends and the Bun version that ran the compiler. `buildId` is never compared against
 modules and is never a versions-index tag. `layoutContract` is the
 `SproutAppV1` layout contract version, spelled as the number of
 `SPROUT_APP_LAYOUT_CONTRACT` in `sprout-app-abi.h` (a positive integer, not a string). All three are copied from the generation's
