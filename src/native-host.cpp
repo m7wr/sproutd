@@ -660,8 +660,18 @@ struct Worker:Peer {
     active_at=now(CLOCK_MONOTONIC);
     if(quiet_slow){quiet_slow=false;us_timer_set(quiet,quiet_tick,QUIET_FAST_MS,QUIET_FAST_MS);}
   }
+  // uSockets' socket-timeout sweep: a repeating 4 s timer that us_loop_run arms on entry (us_loop_integrate) and that only walks the loop's socket
+  // contexts for sockets whose timeout is due. A worker has no uWS socket and no context: its frontend link, its runtime I/O and its files are plain
+  // fds on us_poll, and its outbound connections are made on threads. So the sweep only woke an idle worker every 4 s to walk nothing. It is disarmed
+  // from the first quiet tick (which fires 500 ms after the loop starts, well before the first sweep), not before Loop::run, which would arm it again.
+  bool sweep_off=false;
+  static void disarm_socket_sweep(){
+    auto* loop=(us_loop_t*)uWS::Loop::get();
+    if(loop->data.sweep_timer)us_timer_set(loop->data.sweep_timer,[](us_timer_t*){},0,0);  // a zero expiry disarms the timerfd
+  }
   static void quiet_tick(us_timer_t* timer){
     Worker* w;memcpy(&w,us_timer_ext(timer),sizeof(w));
+    if(!w->sweep_off){w->sweep_off=true;disarm_socket_sweep();}
     w->sweep_fires();
     w->api->collect_quiet();w->report();
     if(!w->quiet_slow && (!w->hosts_objects || w->sweep_due) && w->timers.empty() && w->streams.empty() && now(CLOCK_MONOTONIC)-w->active_at>=QUIET_FAST_S){

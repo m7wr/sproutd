@@ -284,7 +284,7 @@ jobs:
         run: bun test/term-signals-smoke.ts out/ci/generation/native-host
       - name: "Smoke: build-lever gate"
         run: bun test/compile-levers-gate.ts out/ci/generation
-      # An idle worker wakes about 0.45 times a second, not twice, with the stand-in runtime (proof/serve-module.so). Linux, no root.
+      # An idle worker wakes about 0.2 times a second, not twice, with the stand-in runtime (proof/serve-module.so), and holds no 4 s sweep timer. Linux, no root.
       # The wake-tail half (--part tail) is timing on one pinned CPU and --part do needs a compiled Durable Object app: both are run by hand.
       - name: "Smoke: idle wakeups"
         run: bun test/idle-wake-smoke.ts out/ci/generation/native-host --part idle
