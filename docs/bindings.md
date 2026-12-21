@@ -828,7 +828,7 @@ or has Durable Object alarms, and when the next message or alarm is due. The fro
 each cron at its UTC minute and sends a due trigger when a message or alarm falls due. Both
 are internal requests that start a reaped app the way an HTTP request does, so the per-app
 process, uid, Landlock and seccomp model is unchanged. Trigger requests carry a random token
-made when the daemon starts; clients' `x-sb-trigger` and `x-sb-token` headers are stripped.
+per app slot, made when the slot is first used (a worker holds only its own app's token); clients' `x-sb-trigger` and `x-sb-token` headers are stripped.
 
 - **Crons:** `scheduledTime` is on the minute. A run still going at the next match is
   skipped and logged in the app's log. A minute the daemon was down for is not run later.
@@ -858,9 +858,9 @@ names an `entrypoint` (or sets `props`) is refused with a clear error (see PARIT
 ### Design
 
 - **Who may call whom.** The callee of a binding is an app id on this host, kept in the caller's
-  *services map* (`BINDING=APP,...`). The map is set by the admin command `services ID MAP` (the
+  *services map* (`BINDING=APP,...`). The map is set by the admin command `services ID BINDING=APP[,BINDING=APP...]` (`services ID -` clears it; the
   host agent sends the Cloud record's `services`, which Cloud has checked: same owner, not the
-  app itself) or by `services ID APP...` lines in the config. It is saved in
+  app itself) or by a `services ID BINDING=APP[,BINDING=APP...]` line in the config. It is saved in
   `STATE/.sproutd/apps` and kept across a redeploy. A worker cannot name a callee, only one of
   its own bindings, and the binding is looked up for the app the socket belongs to, so no
   app can call a callee it was not bound to.
@@ -878,14 +878,15 @@ names an `entrypoint` (or sets `props`) is refused with a clear error (see PARIT
 - **Delivery.** The frontend takes the request in through the same path as any other, so queueing, the
   rate limit, the body limit, the app's wall limit, canaries, request logs and `tail` all
   apply to the callee as to any request. It goes to the ticket's callee, never to the host the
-  request names, with `x-sb-binding-call: 1` and `x-sb-edge-token` (a random token made when
-  the daemon starts, `SB_EDGE_TOKEN` in each worker). The runtime that receives it already
+  request names, with `x-sb-binding-call: 1` and `x-sb-edge-token` (a random token per app slot, made when
+  the slot is first used, `SB_EDGE_TOKEN` in that app's workers). The runtime that receives it already
   treats that pair as vouched for (`__sbBindingCallIngress`): the callee sees the URL its
   caller passed (`x-sb-url`), no remote address, `x-sb-rpc` selects an RPC method and
   `x-sb-uncaught` carries a thrown error back to the caller. The frontend removes
-  `x-sb-binding-call`, `x-sb-edge-token`, `x-sb-url`, `x-sb-rpc`, `x-sb-svc-ticket`, `x-sb-trigger`
-  and `x-sb-token` from every request that is not a ticketed one, and from a ticketed one every
-  `x-sb-*` but `x-sb-url` and `x-sb-rpc`. A client, or an app calling another app's public
+  `x-sb-remote-addr`, `x-sb-binding-call`, `x-sb-edge-token`, `x-sb-url`, `x-sb-rpc`, `x-sb-svc-ticket`, `x-sb-trigger`
+  and `x-sb-token` from every request that is not a ticketed one (and then sets `x-sb-remote-addr` itself). From a
+  ticketed one it drops every `x-sb-*` header the caller sent and adds only its own `x-sb-url`, `x-sb-rpc`,
+  `x-sb-binding-call` and `x-sb-edge-token`. A client, or an app calling another app's public
   hostname, cannot pretend to be a peer.
 - **Same host only.** Every host holds the services map of its own apps, and a call whose callee
   is not an app of this host fails with `app X is not deployed on this host (calls between hosts

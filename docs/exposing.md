@@ -21,8 +21,8 @@ sandbox, it is not multi-tenant, and apps run as your user.
 
 ## Name the public host in `routes`
 
-An app is reached by the names in its wrangler `routes`. Without `routes`, an app is `NAME.localhost` only. Setting
-`routes` turns `NAME.localhost` off (checked: `Host: NAME.localhost` answered 404 once the app had a `routes` entry), so list every name the app should answer to:
+An app is reached by the names in its wrangler `routes`. Without `routes` (or `route`), an app is `NAME.localhost` only, unless the file sets `workers_dev: false`. Setting
+`routes` turns `NAME.localhost` off unless the file sets `workers_dev: true` (checked: `Host: NAME.localhost` answered 404 once the app had a `routes` entry), so list every name the app should answer to:
 
 ```jsonc
 {
@@ -33,8 +33,8 @@ An app is reached by the names in its wrangler `routes`. Without `routes`, an ap
 }
 ```
 
-Each app needs its own host name. A route is `HOST` or `HOST/PREFIX`; wildcard host names, ports, schemes and a `*` in the
-path are refused (operations.md, section 6, "Routing").
+Each app needs its own host name. A route is `HOST` or `HOST/PREFIX`; wildcard host names, ports, schemes and a `*` anywhere in the
+path but at its end are refused (operations.md, section 6, "Routing").
 
 ## The proxy must keep the Host header
 
