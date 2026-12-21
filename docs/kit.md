@@ -82,10 +82,15 @@ a person. The kit refuses:
   `compatibility_date` (a missing or older one is raised to the floor, not
   refused);
 - static assets the worker reads (`assets.binding`, or `run_worker_first`) that
-  do not fit in the module's ~1 MiB of static data (sproutd has no asset store
-  behind the worker). Files in `assets.directory` that the worker does not read are
+  do not fit in the module's static data (sproutd has no asset store
+  behind the worker). The budget is derived from the generation the kit carries:
+  the 1,048,576-byte region, less the shared runtime's data (`commonDataEnd` in the
+  kit's `generation/manifest.json`), less a 65,536-byte margin, less the app's own
+  code and strings. A kit whose generation manifest does not state `commonDataEnd`
+  skips that check and lets the compiler refuse. Either way the refusal names the
+  assets (field `assets.directory`), and the room when the manifest states it. Files in `assets.directory` that the worker does not read are
   not compiled in and have no such limit; the table is in
-  [operations.md](operations.md), "What counts toward the 526,128 bytes of static data";
+  [operations.md](operations.md), "What counts toward the static data of a module";
 - an app whose compile changes the shared runtime's code (the generation's ABI
   check): it would change what every app on the daemon runs;
 - a kit file whose SHA-256 is not the one in `manifest.json`.

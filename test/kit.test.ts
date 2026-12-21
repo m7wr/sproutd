@@ -36,6 +36,9 @@ import {
   writeLayout,
 } from "../kit/compile";
 
+// The asset budget's functions are reached as a namespace so a tree without them fails per test, not at load.
+import * as kit from "../kit/compile";
+
 const scratch = () => mkdtempSync(join(tmpdir(), "sproutd-kit-test-"));
 const sha256 = (bytes: Uint8Array | string) => createHash("sha256").update(bytes).digest("hex");
 // A generation's app ABI is the sha256 of its app-0/app-abi.json (design 069): the fixtures carry a small stand-in.
@@ -730,6 +733,64 @@ describe("static assets", () => {
     expect(files["/sub/app.js"]!.type).toBe("text/javascript; charset=utf-8");
     expect(contentType("x.unknown")).toBe("application/octet-stream");
   });
+
+  // The budget is 1,048,576 - 65,536 - commonDataEnd - ownBytes, with commonDataEnd read from the generation the kit carries.
+  const assetProject = (bytes: number) => {
+    const { dir, file } = project({ assets: { directory: "public", binding: "ASSETS" } });
+    write(join(dir, "public/big.bin"), "x".repeat(bytes));
+    return { project: readProject(file), dir };
+  };
+  /** The old rule: a fixed 131,072 for the shared runtime, whatever the generation. */
+  const OLD_BUDGET = 1_048_576 - 65_536 - 131_072;
+
+  test("500,000 bytes on a generation whose common data ends at 651,360: refused with the room, though the old fixed rule passed it", () => {
+    const { project: p, dir } = assetProject(500_000);
+    const own = 1_000;
+    expect(500_000 + "/big.bin".length + 88 <= OLD_BUDGET - own).toBe(true);
+    const error = refusal(() => kit.planAssets(p, dir, own, 651_360));
+    expect(error.refusals[0]!.field).toBe("assets.directory");
+    expect(error.refusals[0]!.reason).toContain("(1 files, 500,096 bytes as static data) do not fit in the module: 169,416 bytes over its budget of 330,680");
+    expect(error.refusals[0]!.reason).toContain("leaves 397,216 bytes of the 1,048,576-byte static region after the shared runtime's 651,360");
+    expect(error.refusals[0]!.reason).toContain("Largest files: /big.bin 500,000");
+  });
+
+  test("300,000 bytes on the same generation is planned", () => {
+    const { project: p, dir } = assetProject(300_000);
+    const plan = kit.planAssets(p, dir, 1_000, 651_360);
+    expect(plan?.stats).toEqual({ count: 1, bakedBytes: 300_096, largest: [{ path: "/big.bin", size: 300_000 }] });
+  });
+
+  test("the edge is the derived budget: room fits, one byte more is refused, and a smaller common data end gives more room", () => {
+    const own = 2_000;
+    const edge = 1_048_576 - 65_536 - 651_360 - own; // 331,680 - 2,000
+    const fits = assetProject(edge - "/big.bin".length - 88);
+    expect(kit.planAssets(fits.project, fits.dir, own, 651_360)?.stats.bakedBytes).toBe(edge);
+    const over = assetProject(edge - "/big.bin".length - 88 + 1);
+    expect(refusal(() => kit.planAssets(over.project, over.dir, own, 651_360)).refusals[0]!.reason).toContain("1 bytes over its budget of 329,680");
+    expect(kit.planAssets(over.project, over.dir, own, 522_448)).toBeDefined();
+  });
+
+  test("a generation that does not state commonDataEnd gets no pre-check and no guessed constant", () => {
+    const { project: p, dir } = assetProject(1_000_000);
+    expect(kit.planAssets(p, dir, 1_000, undefined)?.stats.count).toBe(1);
+  });
+
+  test("the compiler's static data refusal names the assets and the room, only for an app with baked assets", () => {
+    const stats = { count: 3, bakedBytes: 500_271, largest: [{ path: "/big.bin", size: 480_000 }, { path: "/a.js", size: 12_000 }] };
+    const lines = "error: static data exceeds module ABI region\n339 |   if (off >= 1048576) throw new Error('static data exceeds module ABI region');";
+    const error = kit.staticDataRefusal(lines, stats, 651_360, "65e6d887" + "0".repeat(56))!;
+    expect(error.refusals).toEqual([
+      {
+        field: "assets.directory",
+        reason:
+          "the assets (3 files, 500,271 bytes as static data) do not fit in the module for generation 65e6d887: the compiler refused the module's static data. This generation leaves 397,216 bytes of the 1,048,576-byte static region after the shared runtime's 651,360, and the app's own code and strings use part of what is left. Largest files: /big.bin 480,000, /a.js 12,000. Serve fewer files, or do not bind them (the frontend still serves the directory)",
+      },
+    ]);
+    expect(error.refusals[0]!.reason).not.toMatch(/—/);
+    expect(kit.staticDataRefusal(lines, undefined, 651_360, "x")).toBeUndefined();
+    expect(kit.staticDataRefusal("error: something else", stats, 651_360, "x")).toBeUndefined();
+    expect(kit.staticDataRefusal(lines, stats, undefined, "x")!.refusals[0]!.reason).toContain("The static region is 1,048,576 bytes and the shared runtime uses part of it");
+  });
 });
 
 describe("the kit's packages pin", () => {
@@ -766,14 +827,17 @@ describe("what the packer takes out of a generation", () => {
 
 describe("the compile's exit codes", () => {
   /** A kit just real enough to pass checkKit, so the refusal under test is the one the CLI reports. */
-  function runnableKit() {
+  function runnableKit(options: { commonDataEnd?: unknown; compileApp?: string } = {}) {
     const root = scratch();
     const source = readFileSync(join(import.meta.dir, "../kit/compile.ts"));
     writeFileSync(join(root, "compile"), source);
-    write(join(root, "build/a21/compile-app.ts"), "export {};\n");
+    write(join(root, "build/a21/compile-app.ts"), options.compileApp ?? "export {};\n");
     write(join(root, "generation/app-0/interface.json"), '{"format":1}\n');
     write(join(root, "generation/app-0/app-abi.json"), APP_ABI_TEXT);
-    write(join(root, "generation/manifest.json"), JSON.stringify({ abi: APP_ABI, interfaceSha256: sha256(readFileSync(join(root, "generation/app-0/interface.json"))) }) + "\n");
+    write(
+      join(root, "generation/manifest.json"),
+      JSON.stringify({ abi: APP_ABI, interfaceSha256: sha256(readFileSync(join(root, "generation/app-0/interface.json"))), ...("commonDataEnd" in options ? { commonDataEnd: options.commonDataEnd } : {}) }) + "\n",
+    );
     write(join(root, "generation/app-0/shared-prelude.js"), "// prelude\n");
     write(join(root, "runtime/wrap.ts"), "export function wrapNativeFetchHandler() { return \"\"; }\n");
     write(join(root, "runtime/bundle.ts"), "export async function bundleHandler() { return { code: \"\" }; }\n");
@@ -828,6 +892,84 @@ describe("the compile's exit codes", () => {
     const result = run(runnableKit(), ["--wrangler"]);
     expect(result.code).toBe(2);
     expect(result.objects[0]).toMatchObject({ field: "arguments" });
+  });
+
+  // The asset budget comes from the generation the kit carries (commonDataEnd in its generation/manifest.json).
+  // The stand-in compiler driver says what the real one says when the module's static data is too large.
+  const STATIC_DATA_DRIVER = `console.log(JSON.stringify({ status: "compile_failed", compiler: ["error: static data exceeds module ABI region", "339 |   if (off >= 1048576) throw new Error('static data exceeds module ABI region');"], log: "/tmp/x" }));\nprocess.exit(1);\n`;
+  /** An app that reads env.ASSETS, with one file of `bytes` bytes in public/. */
+  const assetApp = (bytes: number) => {
+    const app = project({ assets: { directory: "public", binding: "ASSETS" } });
+    write(join(app.dir, "public/big.bin"), "x".repeat(bytes));
+    return app;
+  };
+
+  test("an app with 500,000 bytes of assets is refused before the compile, with the generation's room: the old fixed rule would have passed it", () => {
+    const kit = runnableKit({ commonDataEnd: 651_360 });
+    const { file } = assetApp(500_000);
+    const result = run(kit, ["--wrangler", file, "--out", join(scratch(), "out")]);
+    expect(result.code).toBe(2);
+    expect(result.objects).toHaveLength(1);
+    const reason = String(result.objects[0]!.reason);
+    expect(result.objects[0]).toMatchObject({ field: "assets.directory" });
+    expect(reason).toContain("(1 files, 500,096 bytes as static data)");
+    expect(reason).toContain("leaves 397,216 bytes of the 1,048,576-byte static region after the shared runtime's 651,360");
+    expect(reason).toContain("Largest files: /big.bin 500,000");
+    expect(reason).not.toMatch(/—/);
+  });
+
+  test("an app with 300,000 bytes of assets passes the pre-check and goes on to the compiler", () => {
+    const kit = runnableKit({ commonDataEnd: 651_360 });
+    const { file } = assetApp(300_000);
+    const result = run(kit, ["--wrangler", file, "--out", join(scratch(), "out")]);
+    // The stand-in driver is `export {}`: the compile driver 'fails' (exit 1), which is after the pre-check and not a refusal.
+    expect(result.objects.filter((o) => o.field === "assets.directory")).toEqual([]);
+    expect(result.stderr).toContain("the compile driver failed");
+  });
+
+  test("a manifest without commonDataEnd skips the pre-check; the compiler's refusal is worded with the assets and no invented room", () => {
+    const kit = runnableKit({ compileApp: STATIC_DATA_DRIVER });
+    const { file } = assetApp(500_000);
+    const result = run(kit, ["--wrangler", file, "--out", join(scratch(), "out")]);
+    expect(result.code).toBe(2);
+    expect(result.objects).toHaveLength(1);
+    expect(result.objects[0]).toMatchObject({ field: "assets.directory" });
+    const reason = String(result.objects[0]!.reason);
+    expect(reason).toContain("the compiler refused the module's static data");
+    expect(reason).toContain("(1 files, 500,096 bytes as static data)");
+    expect(reason).toContain("Largest files: /big.bin 500,000");
+    expect(reason).not.toContain("leaves");
+    expect(reason).not.toContain("log:");
+  });
+
+  test("the compiler's static data refusal on assets that passed the pre-check names the assets and the real room", () => {
+    const kit = runnableKit({ commonDataEnd: 651_360, compileApp: STATIC_DATA_DRIVER });
+    const { file } = assetApp(300_000);
+    const result = run(kit, ["--wrangler", file, "--out", join(scratch(), "out")]);
+    expect(result.code).toBe(2);
+    expect(result.objects[0]).toMatchObject({ field: "assets.directory" });
+    const reason = String(result.objects[0]!.reason);
+    expect(reason).toContain("leaves 397,216 bytes of the 1,048,576-byte static region after the shared runtime's 651,360");
+    expect(reason).toContain("Largest files: /big.bin 300,000");
+  });
+
+  test("with no baked assets the compiler's own message stands", () => {
+    const kit = runnableKit({ commonDataEnd: 651_360, compileApp: STATIC_DATA_DRIVER });
+    const { file } = project({});
+    const result = run(kit, ["--wrangler", file, "--out", join(scratch(), "out")]);
+    expect(result.code).toBe(2);
+    expect(result.objects[0]).toMatchObject({ field: "compile" });
+    expect(String(result.objects[0]!.reason)).toContain("static data exceeds module ABI region");
+  });
+
+  test("a commonDataEnd that is not an integer below the region is a kit refusal", () => {
+    for (const bad of ["651360", -1, 1.5, 1_048_576, null]) {
+      const { file } = project({});
+      const result = run(runnableKit({ commonDataEnd: bad }), ["--wrangler", file, "--out", join(scratch(), "out")]);
+      expect(result.code).toBe(2);
+      expect(result.objects[0]).toMatchObject({ field: "kit" });
+      expect(String(result.objects[0]!.reason)).toContain("commonDataEnd");
+    }
   });
 });
 
