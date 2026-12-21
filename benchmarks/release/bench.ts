@@ -378,7 +378,12 @@ const ask = (s: Server, app: string, path: string, timeoutMs = 20_000) => get(s.
 async function askApp(p: Payload, s: Server, q: Program, app: string, timeoutMs = 120_000) {
   const row = surveyRow(p, q);
   if (!row) throw new Error(`program ${q.id} is not in the survey request table`);
-  const headers: Record<string, string> = { ...(s.host(app) ? { host: s.host(app)! } : {}), ...(row.request.headers ?? {}) };
+  // sproutd routes by Host, so the harness's own host header must win over an app request's Host header.
+  const headers: Record<string, string> = { ...(row.request.headers ?? {}) };
+  if (s.host(app)) {
+    for (const k of Object.keys(headers)) if (k.toLowerCase() === "host") delete headers[k];
+    headers.host = s.host(app)!;
+  }
   const body = row.request.body ? readFileSync(join(p.dir, `${row.request.body}.bin`)) : undefined;
   const c = new AbortController();
   const t = setTimeout(() => c.abort(), timeoutMs);
@@ -401,12 +406,13 @@ async function waitReady(s: Server, app: string, path: string, deadlineMs = 300_
     await sleep(20);
   }
 }
-/** The survey's readiness rule: any HTTP answer, including an app's own 403/404. */
+/** The survey's readiness rule: any HTTP answer, including an app's own 403, but not 404 (sproutd answers `404 app not found` without waking the app). */
+const surveyAnswered = (status: number) => status > 0 && status !== 404;
 async function waitAnswered(p: Payload, s: Server, q: Program, app: string, deadlineMs = 300_000) {
   const t = Date.now();
   for (;;) {
     const r = await askApp(p, s, q, app, 15_000);
-    if (r.status > 0) return r;
+    if (surveyAnswered(r.status)) return r;
     if (Date.now() - t > deadlineMs || s.child.exitCode !== null) throw new Error(`${s.engine} not ready: ${r.status} ${r.body.slice(0, 100)} ${s.stderr().slice(-400)}`);
     await sleep(20);
   }
@@ -433,7 +439,7 @@ async function density(p: Payload, engine: string, count: number, memoryMax: str
     for (const [name, q] of apps) {
       if (survey) {
         const a = await askApp(p, s, q, name);
-        if (a.status === 0) throw new Error(`app ${name} did not answer: ${a.body}`);
+        if (!surveyAnswered(a.status)) throw new Error(`app ${name} did not answer: ${a.body}`);
         continue;
       }
       const a = await ask(s, name, "/proof?x=11"), b = await ask(s, name, "/runtime-app");
@@ -451,7 +457,7 @@ async function density(p: Payload, engine: string, count: number, memoryMax: str
     const one = async (i: number, phase: string) => {
       const [name, q] = apps[i]!;
       const r = survey ? await askApp(p, s!, q, name) : await ask(s!, name, "/proof?x=11");
-      const ok = survey ? r.status > 0 : r.status === 200 && r.body === q.expected;
+      const ok = survey ? surveyAnswered(r.status) : r.status === 200 && r.body === q.expected;
       if (!ok && bad.length < 200) bad.push({ app: i, id: q.id, phase, status: r.status, body: r.body.slice(0, 160), ms: round(r.ms, 1) });
       return { ok, ms: r.ms };
     };
@@ -525,7 +531,7 @@ async function cold(p: Payload, engine: string, samples: number, trial: number, 
     let r;
     for (;;) {
       r = survey ? await askApp(p, s, q, app, 3000) : await get(url, 2000, engine === "sproutd" ? "hello.localhost" : undefined);
-      if (survey ? r.status > 0 : r.status === 200) break;
+      if (survey ? surveyAnswered(r.status) : r.status === 200) break;
       if (performance.now() - t0 > 30_000) throw new Error(`cold: no answer ${r.status} ${s.stderr().slice(-300)}`);
       await sleep(0.5);
     }
