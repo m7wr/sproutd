@@ -4,7 +4,7 @@ Thanks for contributing. sproutd compiles Workers-style JavaScript to native cod
 
 ## Quick start checklist
 
-You need [Bun](https://bun.sh) 1.4.5 (the version CI pins), a C++17 compiler, `bash`, `python3` (only for the lint script and the generation build's template step) and network access for the pinned archives. The daemon runs on Linux (x86-64 and arm64); the build cross-compiles on macOS.
+You need [Bun](https://bun.sh) 1.5.0 (the version CI pins), a C++17 compiler, `bash`, `python3` (only for the lint script and the generation build's template step) and network access for the pinned archives. The daemon runs on Linux (x86-64 and arm64); the build cross-compiles on macOS.
 
 - [ ] Clone and install: `git clone https://github.com/sproutboat/sproutd.git && cd sproutd && bun install --frozen-lockfile`
 - [ ] Typecheck and lint: `bun run typecheck && bun run lint:scripts`

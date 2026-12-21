@@ -27,11 +27,11 @@
 # The real daemon is the `sproutd` beside this script's directory (it must be run under the name `sproutd`), and the
 # compile kit is the release's kit directory. SPROUTD_DAEMON and SPROUTD_KIT override both. A compile runs on sproutd's
 # own Bun (<version>/bun/bun, from the installer); --use-system-bun or SPROUTD_USE_SYSTEM_BUN=1 takes the bun on PATH
-# (1.4.5 or later), SPROUTD_BUN names one. Serving apps compiled already needs no Bun at all.
+# (1.5.0 or later), SPROUTD_BUN names one. Serving apps compiled already needs no Bun at all.
 set -eu
 
 COMPAT_URL=https://github.com/sproutboat/sproutd/blob/main/COMPATIBILITY.md
-BUN_MIN=1.4.5
+BUN_MIN=1.5.0
 HASH_FORMAT=3
 
 say() { printf '%s\n' "$*" >&2; }
@@ -252,7 +252,7 @@ need_bun() {
   BUN=$b
 }
 
-# version_at_least 1.4.10 1.4.5 -> true. Numeric fields; a suffix after a '-' or '+' is ignored.
+# version_at_least 1.4.10 1.5.0 -> true. Numeric fields; a suffix after a '-' or '+' is ignored.
 version_at_least() {
   have=${1%%[-+]*} want=$2
   case $have in '' | *[!0-9.]*) return 1 ;; esac

@@ -235,7 +235,7 @@ describe("sproutd service install", () => {
   test("the compiler is mentioned when the install has one", async () => {
     await withMachine(async (m) => {
       mkdirSync(join(m.share, "2026.12.10.2/bun"), { recursive: true });
-      writeFileSync(join(m.share, "2026.12.10.2/bun/bun"), sh("echo 1.4.5"));
+      writeFileSync(join(m.share, "2026.12.10.2/bun/bun"), sh("echo 1.5.0"));
       chmodSync(join(m.share, "2026.12.10.2/bun/bun"), 0o755);
       const r = await m.run(["install", "--listen", m.listen]);
       expect(r.out).toContain("The compiler is installed");

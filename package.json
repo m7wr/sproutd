@@ -5,11 +5,10 @@
   "type": "module",
   "scripts": {
     "build": "bun build/build.ts",
-    "typecheck": "tsc -p .",
+    "typecheck": "bun check",
     "lint:scripts": "set -e; for f in test/compile-levers-real-apps.sh test/do-eviction-smokes.sh test/release-gate.sh test/sproutd-service-vm.sh test/container-smoke.sh; do if [ -f \"$f\" ]; then bash -n \"$f\"; fi; done"
   },
   "devDependencies": {
-    "bun-types": "^1.4.5",
-    "typescript": "^7.0.2"
+    "bun-types": "^1.5.0"
   }
 }

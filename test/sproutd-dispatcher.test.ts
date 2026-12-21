@@ -99,7 +99,7 @@ function layout(privateBun = true, pathBun: string | null = null) {
   symlinkSync(join(dir, "share/sproutd/current/daemon/bin/sproutd"), join(dir, "bin/sproutd"));
   if (privateBun) {
     mkdirSync(join(ver, "bun"));
-    writeFileSync(join(ver, "bun/bun"), stubBun("1.4.5"));
+    writeFileSync(join(ver, "bun/bun"), stubBun("1.5.0"));
     chmodSync(join(ver, "bun/bun"), 0o755);
   }
   // The tools a run may use: the system's (sh, find, sort, ...) and, when asked, a bun on PATH that reports pathBun.
@@ -196,7 +196,7 @@ test("unchanged source compiles nothing, even with no bun; a change compiles aga
   expect(noBun.code).toBe(1);
   expect(noBun.out).toBe("");
   mkdirSync(l.privateBun);
-  writeFileSync(join(l.privateBun, "bun"), stubBun("1.4.5"));
+  writeFileSync(join(l.privateBun, "bun"), stubBun("1.5.0"));
   chmodSync(join(l.privateBun, "bun"), 0o755);
   expect(run(l, ["serve", "./visits"]).err).toMatch(COMPILED("visits"));
   expect(readFileSync(join(p, ".sproutboat/build/sproutd/module.so"), "utf8")).toContain("// edited");
@@ -257,7 +257,7 @@ test("compiles with sproutd's own Bun by default, even with an old bun on PATH",
 });
 
 test("a serve-only install (no own Bun): one clear line on how to get a compiler, and nothing is served", () => {
-  const l = layout(false, "1.4.5");
+  const l = layout(false, "1.5.0");
   project(l.dir, "visits");
   const r = run(l, ["serve", "./visits"]);
   expect(r.code).toBe(1);
@@ -269,14 +269,14 @@ test("a serve-only install (no own Bun): one clear line on how to get a compiler
   expect(compiles(l)).toBe(0);
 });
 
-test("--use-system-bun (or SPROUTD_USE_SYSTEM_BUN=1): the bun on PATH, refused below 1.4.5, newer ones pass", () => {
-  for (const [v, ok] of [["1.3.14", false], ["1.4.4", false], ["1.4.5", true], ["1.4.10", true], ["1.5.0-canary.1", true], ["2.0.0", true]] as const) {
+test("--use-system-bun (or SPROUTD_USE_SYSTEM_BUN=1): the bun on PATH, refused below 1.5.0, newer ones pass", () => {
+  for (const [v, ok] of [["1.3.14", false], ["1.4.4", false], ["1.4.5", false], ["1.4.10", false], ["1.5.0", true], ["1.5.0-canary.1", true], ["2.0.0", true]] as const) {
     const l = layout(false, v);
     project(l.dir, "visits");
     const r = run(l, ["serve", "--use-system-bun", "./visits"]);
     expect([v, r.code]).toEqual([v, ok ? 0 : 1]);
     if (ok) expect(r.out).toBe("DAEMON sproutd serve ./visits\n"); // the flag is the front command's
-    else expect(r.err).toContain(`needs Bun 1.4.5 or later, and ${join(l.dir, "tools/bun")} is ${v}`);
+    else expect(r.err).toContain(`needs Bun 1.5.0 or later, and ${join(l.dir, "tools/bun")} is ${v}`);
   }
   const env = layout(false, "1.4.4");
   project(env.dir, "visits");
@@ -682,11 +682,11 @@ test("SPROUTD_TARGET, SPROUTD_LINK_SPLIT_KB and SPROUTD_ZIG change the module, s
 });
 
 test("a Bun that is not sproutd's own is part of the hash by its version", () => {
-  const l = layout(true, "1.4.5");
+  const l = layout(true, "1.5.0");
   project(l.dir, "visits");
   expect(run(l, ["serve", "--use-system-bun", "./visits"]).err).toMatch(COMPILED("visits"));
   expect(run(l, ["serve", "--use-system-bun", "./visits"]).err).toBe("");
-  writeFileSync(join(l.dir, "tools/bun"), stubBun("1.4.6"));
+  writeFileSync(join(l.dir, "tools/bun"), stubBun("1.5.1"));
   expect(run(l, ["serve", "--use-system-bun", "./visits"]).err).toMatch(COMPILED("visits"));
   // sproutd's own Bun is pinned by the release: no version lookup, so no bun is needed to find a build up to date.
   expect(compiles(l)).toBe(2);

@@ -57,7 +57,7 @@ import { recordedProvider } from "./provider";
 /** The hosts one tarball serves: the compile is a link for the kit's own target (manifest.json "target") on every one of them. */
 export const HOST_TARGETS = ["linux-x64", "linux-arm64", "macos-arm64", "macos-x64"];
 
-/** The lane the entry runs in: Bun, at the version the compiler and Bun.build need (release.yml pins 1.4.5). */
+/** The lane the entry runs in: Bun, at the version the compiler and Bun.build need (release.yml pins 1.5.0). */
 export const RUNTIME = "bun>=1.3";
 
 /** The compile driver, copied into the kit as it is in this repo (no fork of the logic, see docs/kit.md). */
