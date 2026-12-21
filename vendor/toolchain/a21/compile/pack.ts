@@ -31,10 +31,11 @@ import {
   appOwnsGlobal,
   appUnitFile,
   commonNameEnd,
+  isAppUnitFile,
   readJson,
   type DynamicMeta,
 } from "./common-identity";
-import { APP_ABI_FILE, checkAppImports, readAppAbi } from "./app-abi";
+import { APP_ABI_FILE, APP_LAYOUT, AppImportError, appAbiExports, canonicalJson, checkAppImports, readAppAbi } from "./app-abi";
 import { pythonJson, type PythonJsonValue } from "./python-json";
 import {
   appBaseDefinitions,
@@ -205,6 +206,21 @@ export function packAdmitted(options: PackOptions): string {
   const nameEnd = commonNameEnd(firstImage, first, commonCount);
 
   const abiHeader = sproutAppAbiHeader(convention.prefix, convention.thunkParameters);
+  // The packer's own contract must be the one the app ABI names: the header it writes, the SproutAppV1 version and layout
+  // contract, the calling convention it reads from the frozen compiler, and the layout constants it links against.
+  const thunkParts = convention.thunkParameters.split(",");
+  const abiMismatch = [
+    sha256Hex(abiHeader) !== appAbi.sproutAppAbiHeaderSha256 && "sprout-app-abi.h",
+    appAbi.sproutAppVersion !== SPROUT_APP_VERSION && "SPROUT_APP_VERSION",
+    appAbi.layoutContract !== SPROUT_APP_LAYOUT_CONTRACT && "SPROUT_APP_LAYOUT_CONTRACT",
+    appAbi.callingConvention.prefix !== convention.prefix && "calling convention prefix",
+    appAbi.callingConvention.thunkParameters !== convention.thunkParameters && "thunk parameters",
+    appAbi.callingConvention.dynRegs !== thunkParts.length - 2 && "DYN_REGS",
+    JSON.stringify(Object.entries(appAbi.layout).sort()) !== JSON.stringify(Object.entries(APP_LAYOUT).sort()) && "layout",
+    appAbi.layout.functionRecordsBase !== FUNCTION_RECORDS_BASE && "function records base",
+    appAbi.layout.imageOrigin !== IMAGE_ORIGIN && "image origin",
+  ].filter(Boolean);
+  if (abiMismatch.length > 0) throw new Error(`${frozen}: ${APP_ABI_FILE} does not describe this packer: ${abiMismatch.join(", ")}`);
   const abiHeaderPath = join(outDir, "sprout-app-abi.h");
   writeFileSync(abiHeaderPath, abiHeader);
   const main0 = readFileSync(join(outDir, "app-0/c/porf_main.c"), "utf8");
@@ -238,24 +254,27 @@ export function packAdmitted(options: PackOptions): string {
     const functionCount = meta.funcs.length;
     const appCount = functionCount - commonCount;
     const image = unpacked(join(src, "metadata.json.bin"));
+    // The app compiled against the export table the app ABI names: its own metadata gives the same table.
+    if (canonicalJson(appAbiExports(meta, image, commonCount)) !== canonicalJson(appAbi.exports))
+      throw new Error(`app ${index}: its compile's export table is not the one in ${APP_ABI_FILE} (app ABI ${abi.slice(0, 8)})`);
     const relocs = meta.relocs;
     if (typeof meta.zeroDataEnd !== "number" || !Array.isArray(relocs))
       throw new Error(`app ${index}: metadata lacks zeroDataEnd/relocs: the generation's compiler tree lacks the render relative-addressing patch (draft 0027)`);
     // F3: every symbol the app's own units declare and do not define must be in the app ABI's export table, with the same C type or
     // prototype; otherwise the module could bind to something a later generation of the same app ABI is free to change.
+    // The set is every file the module link compiles (isAppUnitFile, build-dynamic-apps.ts) and every file of an app unit.
     const cDir = join(src, "c");
     const unitFiles = new Set(
       readdirSync(cDir)
         .map((file) => file.replace(/\.gz$/, ""))
-        .filter((file) => appUnits.some((unit) => file.endsWith(`.${unit}.c`))),
+        .filter((file) => file.endsWith(".c") && (isAppUnitFile(file) || appUnits.some((unit) => file.endsWith(`.${unit}.c`)))),
     );
     const unitTexts = [...unitFiles].sort().map((file) => unpacked(join(cDir, file)).toString("utf8"));
     check(unitTexts.length > 0, `app ${index}: no C file for its units ${appUnits.join(", ")}`);
-    const refusals = checkAppImports(unitTexts, appAbi.exports, new Set(appUnits), (name) => appOwnsGlobal(meta, commonCount, name));
-    if (refusals.length > 0) {
-      const head = refusals.slice(0, 8).map((r) => `${r.symbol}: ${r.reason}`).join("; ");
-      throw new Error(`app ${index} imports outside the app ABI ${abi.slice(0, 8)} (${refusals.length}): ${head}`);
-    }
+    const counts = { externs: 0, prototypes: 0, definitions: 0 };
+    const refusals = checkAppImports(unitTexts, appAbi.exports, new Set(appUnits), (name) => appOwnsGlobal(meta, commonCount, name), counts);
+    check(counts.definitions > 0, `app ${index}: the import check recognised no definition in ${[...unitFiles].join(", ")}`);
+    if (refusals.length > 0) throw new AppImportError(index, abi, refusals);
     const zeroSize = meta.zeroDataEnd - commonZeroEnd;
     if (!(zeroSize >= 0)) throw new Error(`app ${index}: zero data end ${meta.zeroDataEnd} precedes common zero end ${commonZeroEnd}`);
     const parts: string[] = ['#include "sprout-app-abi.h"\nextern jsval porf_promise_settled(jsval,i32);\n'];

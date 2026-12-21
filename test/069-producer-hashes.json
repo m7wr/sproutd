@@ -1,6 +1,6 @@
 {
-  "build/a21/prepare-dynamic-template.ts": "c105eeec585b54648c478ab415ed86ce8dfdc0f99507b87a998762aa21e21405",
+  "build/a21/prepare-dynamic-template.ts": "5d7d56e528088c1accbdf311eea20744b9107a4f19f31b18b83ab66468172e90",
   "build/a21/interface.ts": "28ee684c5332da6c66bd4ebbac13d344eb634334f79b1944c004027698794eb4",
-  "vendor/toolchain/a21/compile/app-abi.ts": "61ef2460fe53333ffa239162c47fb1f419dfa941f44b29c1726dd40952ebe9ef",
+  "vendor/toolchain/a21/compile/app-abi.ts": "304beef491754578de0bb97eea75ca0b0daf23fea5bea4831a39bd3a66cf05a7",
   "vendor/toolchain/a21/compile/sprout-app-abi.ts": "079054b6695a3262d6847490bb81ecd5ba4634790b9539fe1b25d45c38a2cf70"
 }

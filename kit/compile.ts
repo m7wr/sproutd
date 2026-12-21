@@ -1147,12 +1147,25 @@ export async function compile(argv: string[], kitRoot: string = import.meta.dir)
     if (child.exitCode !== 0 || status !== "admitted") {
       if (status === "abi_rejected") {
         const changed = Array.isArray(verdict?.changed) ? verdict.changed.join(", ") : "the shared runtime";
-        const units = Array.isArray(verdict?.changedUnits) && verdict.changedUnits.length ? ` (units: ${verdict.changedUnits.join(", ")})` : "";
+        // compile-app prints the changed units as `units`.
+        const changedUnits = Array.isArray(verdict?.units) ? verdict.units : Array.isArray(verdict?.changedUnits) ? verdict.changedUnits : [];
+        const units = changedUnits.length ? ` (units: ${changedUnits.join(", ")})` : "";
         if (isString(verdict?.bun))
           refuse("abi", `the app compiles the shared runtime differently from this generation in: ${changed}${units}, and ${verdict.bun}: run the compile with the Bun the generation was built with`);
         refuse(
           "abi",
           `the app compiles the shared runtime differently from this generation in: ${changed}${units}. The module would change the runtime every app shares, so it is refused; fix the app's use of the shared code`,
+        );
+      }
+      if (status === "import_rejected") {
+        const imports = Array.isArray(verdict?.imports) ? verdict.imports : [];
+        const listed = imports
+          .slice(0, 8)
+          .map((r: unknown) => (isObject(r) && isString(r.symbol) ? `${r.symbol}${isString(r.reason) ? ` (${r.reason})` : ""}` : String(r)))
+          .join("; ");
+        refuse(
+          "abi",
+          `the app binds to ${imports.length || "some"} symbol(s) outside generation ${manifest.abi.slice(0, 8)}'s app ABI${listed ? `: ${listed}` : ""}. A module that did could break on a later generation of the same app ABI, so it is refused`,
         );
       }
       if (status === "compile_failed") {

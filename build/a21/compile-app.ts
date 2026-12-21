@@ -6,7 +6,8 @@
 // directory is looked up there. The app is compiled against the generation's frozen
 // runtime, its common code is checked against the runtime's ABI, and only then is
 // OUT.so linked. Exit 0 with OUT.so, or 1 with the reason: compile_failed, compile_timeout (the compiler hit SPROUTD_COMPAT_TIMEOUT_S, default 30 s per job), or abi_rejected
-// and the parts of the runtime the app would have changed.
+// and the parts of the runtime the app would have changed, or import_rejected and the symbols the app binds outside
+// the generation's app ABI (design 069 F3).
 // --work DIR: where the scratch tree goes (default out/ in this checkout); nothing is written elsewhere but OUT.so and the admission cache ($SPROUTD_CACHE).
 // A warm admission cache hit (including a thinned tree from a slim scan) is enough to pack and link without compiling again.
 // The Porffor compiler runs on the Bun that SPROUTD_BUN names, else the one on PATH.
@@ -14,7 +15,7 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, statSync } f
 import { cpus, homedir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { ROOT } from "../deps";
-import { packAdmitted, scanPrograms } from "../../vendor/toolchain/a21/compile/index";
+import { AppImportError, packAdmitted, scanPrograms } from "../../vendor/toolchain/a21/compile/index";
 // Alpha 21 generation: the same flow with build/a21/'s scanner, packer and linker.
 
 const args = process.argv.slice(2);
@@ -80,7 +81,17 @@ async function compile(): Promise<number> {
     return 1;
   }
   // 2. Generate the app module source (the generation's runtime is not copied: the link reads its manifest only), 3. link it against the runtime.
-  const pack = packAdmitted({ frozen: generation, scanDir: scan, outDir: join(workRoot, `compatibility-native-${stamp}`), full: false, resume: false });
+  // F3: an app whose units bind outside the app ABI is refused here, as a verdict (import_rejected), not a crash.
+  const packDir = join(workRoot, `compatibility-native-${stamp}`);
+  let pack: string;
+  try {
+    pack = packAdmitted({ frozen: generation, scanDir: scan, outDir: packDir, full: false, resume: false });
+  } catch (error) {
+    if (!(error instanceof AppImportError)) throw error;
+    cleanup.push(packDir);
+    console.log(JSON.stringify({ status: "import_rejected", abi: error.abi, imports: error.refusals }, null, 2));
+    return 1;
+  }
   cleanup.push(pack);
   const link = Bun.spawnSync([process.execPath, join(ROOT, "build/a21/build-dynamic-apps.ts"), pack], { cwd: ROOT, stdout: "pipe", stderr: "pipe" });
   if (link.exitCode !== 0) throw new Error(`link failed:\n${link.stderr.toString().slice(-2000)}`);

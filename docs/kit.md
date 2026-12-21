@@ -243,11 +243,17 @@ the export table: the functions of the compiler-owned units (builtins, tz, intl,
 temporal) with their C prototypes, flags and lengths in link order, the builtins
 data image and zero size, and every global an app can name with its C type. The
 compile refuses an app whose own code declares a symbol outside the export table
-(an extern global, a function of another unit or a unit base), so a module can
-only bind to what `abi` covers. The kit refuses an `app-0/app-abi.json` whose
+(an extern global, a function of another unit or a unit base), defines a
+symbol that is not its own, or holds a line of a shape the compiler does not
+write (an `#include` from inline C, for one), so a module can only bind to
+what `abi` covers: the refusal is `{"field":"abi"}` naming the symbols
+(`compile-app.ts` prints `import_rejected`). The packer also refuses a
+generation whose `app-abi.json` does not describe its own header, layout and
+calling convention, and an app whose compile gives a different export table. The kit refuses an `app-0/app-abi.json` whose
 sha256 is not `abi`. `buildId` (64 hex) is the build provenance: prelude,
 shared C files, shared data/static ranges, common bases, common function
-count/list, common data/zero/name ends and the Bun version that ran the compiler. `buildId` is never compared against
+count/list, common data/zero/name ends, the Porffor tree (upstream commit and
+series), the two preludes and the Bun version that ran the compiler. `buildId` is never compared against
 modules and is never a versions-index tag. `layoutContract` is the
 `SproutAppV1` layout contract version, spelled as the number of
 `SPROUT_APP_LAYOUT_CONTRACT` in `sprout-app-abi.h` (a positive integer, not a string). All three are copied from the generation's

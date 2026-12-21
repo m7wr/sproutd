@@ -231,33 +231,74 @@ export function readAppAbi(text: string, manifest: { abi?: unknown; interfaceSha
   return spec;
 }
 
-/** Provenance of a generation build: everything the template compared across variants plus the Bun that ran the compiler. */
-export function buildIdOf(commonSpecJson: string, bunVersion: string): string {
-  return sha256(canonicalJson({ common: sha256(commonSpecJson), bun: bunVersion }));
+/** What built the generation besides its common bytes: the compiler tree, the preludes and the Bun that ran the compiler. */
+export interface BuildInputs {
+  bunVersion: string;
+  porffor: string;
+  porfforSeriesSha256: string;
+  preludeSha256: string;
+  workerPreludeSha256: string;
+}
+
+/** Provenance of a generation build: everything the template compared across variants plus what built it. */
+export function buildIdOf(commonSpecJson: string, inputs: BuildInputs): string {
+  return sha256(
+    canonicalJson({
+      common: sha256(commonSpecJson),
+      bun: inputs.bunVersion,
+      compiler: { porffor: inputs.porffor, series: inputs.porfforSeriesSha256 },
+      prelude: inputs.preludeSha256,
+      workerPrelude: inputs.workerPreludeSha256,
+    }),
+  );
 }
 
 export interface ImportRefusal {
-  kind: "function" | "global" | "base" | "unit";
+  kind: "function" | "global" | "base" | "unit" | "line";
   symbol: string;
   reason: string;
 }
+/** What checkAppImports recognised, so a caller can tell a checked unit from an empty one. */
+export interface ImportCounts {
+  externs: number;
+  prototypes: number;
+  definitions: number;
+}
 
-const EXTERN = /^extern\s+(?:const\s+)?(\w+)\s+(\w+)\s*;/;
-// A declaration starts with a C return type (the render's CT names); a statement such as `return p_x__f();` does not.
+// The render's C type names (render.js CT: void, f64, i32, u32, i64, u64, jsval; a pointer is u32).
+const C_TYPE = "(?:jsval|void|f64|i32|u32|i64|u64)";
+const EXTERN = /^extern\s+(?:const\s+)?(\w+)\s+(\w+)\s*;$/;
+// A declaration starts with a C return type; a statement such as `return p_x__f();` does not.
 // Every function symbol is p_<unit>_<name> (the name may start with more underscores: p_builtins_Error, p_builtins___Array_from).
-const PROTOTYPE = /^(?:PORF_CC\s+)?(?:jsval|void|i8|i16|i32|i64|u8|u16|u32|u64|f32|f64)\s+(p_([0-9a-z]+)_\w*)\s*\([^)]*\)\s*;/;
+const PROTOTYPE = new RegExp(`^(?:PORF_CC\\s+)?${C_TYPE}\\s+(p_([0-9a-z]+)_\\w*)\\s*\\([^)]*\\)\\s*;$`);
 const BASE = /^porf_(fnbase|dbase|zbase)_(\w+)$/;
+// A function definition at the top of a unit: `static` ones are local to the unit; any other must define an app symbol.
+const DEFINITION = new RegExp(`^(static\\s+inline\\s+__attribute__\\(\\(always_inline\\)\\)\\s+)?(?:PORF_ONCE\\s+)?(?:PORF_CC\\s+)?${C_TYPE}\\s+(\\w+)\\s*\\([^;]*\\)\\s*\\{$`);
+// The other lines the render writes at the top of an app unit (a closed list; anything else is refused).
+const FRAME = /^typedef struct \{[^{}]*\} porf_frame_(p_\w+);$/;
+const FRAME_ASSERT = /^_Static_assert\(sizeof\(porf_frame_(p_\w+)\) <= \d+u, "coroutine frame layout"\);$/;
+const PLAIN = new Set(["}", "};", '#include "porf.h"', "#define PORF_SET_ONCE const"]);
+const LABEL = /^\w+:;$/;
 
 /**
  * F3, the pack-time import check: every symbol an app unit declares and does not define (an `extern` global or unit base,
  * a function prototype of another unit) must be in the export table, with the same C type or prototype. App units are
- * `appUnits` (the app's own, `node_modules` ones). Returns the refusals; empty means the app binds only to the app ABI.
+ * `appUnits` (the app's own, `node_modules` ones). It fails closed: a top-level line of a shape the render does not write,
+ * or a non-static definition of a symbol that is not the app's, is refused too. Returns the refusals (empty means the app
+ * binds only to the app ABI) and fills `counts` when given.
  * Run it over the app units' own C files, never over app-module.c (which re-declares every common global).
  */
-export function checkAppImports(unitTexts: readonly string[], exports: AppAbiExports, appUnits: ReadonlySet<string>, appOwnsGlobal: (name: string) => boolean): ImportRefusal[] {
+export function checkAppImports(
+  unitTexts: readonly string[],
+  exports: AppAbiExports,
+  appUnits: ReadonlySet<string>,
+  appOwnsGlobal: (name: string) => boolean,
+  counts?: ImportCounts,
+): ImportRefusal[] {
   const functions = new Map(exports.functions.map((f) => [f.sym, f]));
   const globals = new Map(exports.globals.map((g) => [g.name, g.type]));
   const exportedUnits = new Set(exports.units);
+  const isAppSymbol = (sym: string) => [...appUnits].some((u) => sym.startsWith(`p_${u}_`));
   const refusals: ImportRefusal[] = [];
   const seen = new Set<string>();
   const refuse = (r: ImportRefusal) => {
@@ -267,11 +308,26 @@ export function checkAppImports(unitTexts: readonly string[], exports: AppAbiExp
       refusals.push(r);
     }
   };
+  const tally = counts ?? { externs: 0, prototypes: 0, definitions: 0 };
   for (const text of unitTexts) {
     for (const raw of text.split("\n")) {
       const line = raw.trim();
-      const ext = EXTERN.exec(line);
-      if (ext) {
+      if (line === "") continue;
+      const topLevel = !/^\s/.test(raw);
+      // The render writes two directives; any other (an #include from inline C, which patch 0017 refuses in tenant code
+      // already) could declare symbols this check never sees.
+      if (line.startsWith("#")) {
+        if (!(topLevel && PLAIN.has(line))) refuse({ kind: "line", symbol: line.slice(0, 80), reason: "a preprocessor directive the render does not write" });
+        continue;
+      }
+      // A declaration is checked wherever it sits (a block-scope extern binds a symbol just the same).
+      if (/^extern\b/.test(line)) {
+        const ext = EXTERN.exec(line);
+        if (!ext) {
+          refuse({ kind: "line", symbol: line.slice(0, 80), reason: "an extern declaration of a shape the render does not write" });
+          continue;
+        }
+        tally.externs++;
         const [, type, name] = ext as unknown as [string, string, string];
         const base = BASE.exec(name);
         if (base) {
@@ -290,10 +346,11 @@ export function checkAppImports(unitTexts: readonly string[], exports: AppAbiExp
       }
       const proto = PROTOTYPE.exec(line);
       if (proto) {
+        tally.prototypes++;
         const [, sym, parsed] = proto as unknown as [string, string, string];
         // A symbol is p_<unit>_<name>; a function name may itself start with letters and underscores (p_t3ophs_json__), so the
         // unit is the known one the symbol starts with, never the shortest parse.
-        if ([...appUnits].some((u) => sym.startsWith(`p_${u}_`))) continue;
+        if (isAppSymbol(sym)) continue;
         const unit = exports.units.find((u) => sym.startsWith(`p_${u}_`));
         if (unit === undefined) {
           refuse({ kind: "unit", symbol: sym, reason: `unit ${parsed} is not exported` });
@@ -303,7 +360,23 @@ export function checkAppImports(unitTexts: readonly string[], exports: AppAbiExp
         const got = normalisePrototype(line);
         if (want === undefined) refuse({ kind: "function", symbol: sym, reason: "not an exported function" });
         else if (want.proto !== got) refuse({ kind: "function", symbol: sym, reason: `prototype ${got}, exported as ${want.proto}` });
+        continue;
       }
+      if (!topLevel) continue;
+      const def = DEFINITION.exec(line);
+      if (def) {
+        tally.definitions++;
+        const [, isStatic, sym] = def as unknown as [string, string | undefined, string];
+        if (!isStatic && !isAppSymbol(sym)) refuse({ kind: "function", symbol: sym, reason: "defined by the app but not an app symbol" });
+        continue;
+      }
+      const frame = FRAME.exec(line) ?? FRAME_ASSERT.exec(line);
+      if (frame) {
+        if (!isAppSymbol(frame[1]!)) refuse({ kind: "line", symbol: frame[1]!, reason: "a coroutine frame of a function that is not the app's" });
+        continue;
+      }
+      if (PLAIN.has(line) || LABEL.test(line)) continue;
+      refuse({ kind: "line", symbol: line.slice(0, 80), reason: "a top-level line of a shape the render does not write" });
     }
     // A base symbol used without an extern line in the unit (porf.h declares none of these) would not compile; still check
     // every mention, so a future render that declares them elsewhere cannot slip a common unit's data base past the table.
@@ -313,4 +386,19 @@ export function checkAppImports(unitTexts: readonly string[], exports: AppAbiExp
     }
   }
   return refusals;
+}
+
+/** Thrown by the packer when an app's units bind outside the app ABI (F3); the compile driver prints it as `import_rejected`. */
+export class AppImportError extends Error {
+  readonly appIndex: number;
+  readonly abi: string;
+  readonly refusals: ImportRefusal[];
+  constructor(appIndex: number, abi: string, refusals: ImportRefusal[]) {
+    const head = refusals.slice(0, 8).map((r) => `${r.symbol}: ${r.reason}`).join("; ");
+    super(`app ${appIndex} imports outside the app ABI ${abi.slice(0, 8)} (${refusals.length}): ${head}`);
+    this.name = "AppImportError";
+    this.appIndex = appIndex;
+    this.abi = abi;
+    this.refusals = refusals;
+  }
 }

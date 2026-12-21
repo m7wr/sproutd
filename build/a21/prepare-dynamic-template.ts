@@ -37,7 +37,7 @@ import {
   SPROUT_APP_VERSION,
   sproutAppAbiHeader,
 } from "../../vendor/toolchain/a21/compile/sprout-app-abi";
-import { APP_ABI_FILE, appAbiExports, appAbiOf, appAbiSpec, buildIdOf, canonicalJson } from "../../vendor/toolchain/a21/compile/app-abi";
+import { APP_ABI_FILE, APP_LAYOUT, appAbiExports, appAbiOf, appAbiSpec, buildIdOf, canonicalJson } from "../../vendor/toolchain/a21/compile/app-abi";
 
 const HERE = import.meta.dir;
 const ROOT = resolve(HERE, "../..");
@@ -55,10 +55,10 @@ if (ANCHORS.length === 0) ANCHORS = [join(HERE, "anchor.js"), join(BASE, "anchor
 const SPECS: any = positional.length > 2 ? JSON.parse(readFileSync(positional[2], "utf8")) : null;
 if (SPECS !== null && SPECS.length !== COUNT) throw new Error(`specs ${SPECS.length} != count ${COUNT}`);
 // The zero-data region: common zero data from 4 MiB (P2), app zero data after it, the heap from here.
-const ZERO_END = 8388608;
+const ZERO_END = APP_LAYOUT.zeroEnd; // 8 MiB, named by the app ABI
 // Alpha 28 pins the app-independent trap record for tree-shaken function values after the 65,536
 // function-record slots; it travels with the common segments like the other shared ranges.
-const TRAP_RECORD = 1048576 + 65536 * 8;
+const TRAP_RECORD = APP_LAYOUT.trapRecord; // 1 MiB + 65,536 * 8
 // Every compile against the generation (build/a21/base.ts A21_COMPILE_FLAGS): the stable entry path (P7).
 // The template's worker.js is the platform's prelude: the compiler refuses its intrinsics in any
 // non-entry module otherwise (packages patch 0026); never for a tenant's program.
@@ -331,7 +331,15 @@ const appAbi = appAbiOf(
 const abi = appAbi.abi;
 writeText(join(OUT, APP_ABI_FILE), appAbi.text);
 const bunVersion = process.versions.bun ?? "none";
-const buildId = buildIdOf(pyJson(common_spec, null, true), bunVersion);
+for (const key of ["preludeSha256", "workerPreludeSha256"] as const)
+  if (typeof baseManifest[key] !== "string") throw new Error(`${BASE}/manifest.json lacks ${key}: the build id needs it`);
+const buildId = buildIdOf(pyJson(common_spec, null, true), {
+  bunVersion,
+  porffor: baseManifest.porffor,
+  porfforSeriesSha256: baseManifest.porfforSeriesSha256,
+  preludeSha256: baseManifest.preludeSha256,
+  workerPreludeSha256: baseManifest.workerPreludeSha256,
+});
 writeText(join(OUT, "common-abi.json"), pyJson(common_spec, 2));
 // Reconstruct every sparse image before generating C. Empty function names must
 // never turn the name suffix into an invalid range or overwrite common data.

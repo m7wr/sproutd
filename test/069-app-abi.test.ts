@@ -8,6 +8,7 @@ import { join } from "node:path";
 import {
   APP_ABI_FILE,
   APP_LAYOUT,
+  AppImportError,
   type AppAbiMeta,
   appAbiExports,
   appAbiOf,
@@ -130,12 +131,15 @@ describe("F1: app ABI and build id", () => {
     const e2 = appAbiExports(g2.meta, g2.image, g2.commonCount);
     expect(canonicalJson(e2)).toBe(canonicalJson(e1));
     expect(appAbiOf(inputs(e2)).abi).toBe(appAbiOf(inputs(e1)).abi);
-    // The build id hashes the whole common spec (which the template builds from the moved bases and units) and the Bun version.
+    // The build id hashes the whole common spec (which the template builds from the moved bases and units), the Bun version,
+    // the compiler tree and the preludes.
     const common1 = JSON.stringify({ funcs: g1.meta.funcs.slice(0, 8), bases: g1.meta.dbase });
     const common2 = JSON.stringify({ funcs: g2.meta.funcs.slice(0, 9), bases: g2.meta.dbase });
-    expect(buildIdOf(common2, "1.5.0")).not.toBe(buildIdOf(common1, "1.5.0"));
-    expect(buildIdOf(common1, "1.5.1")).not.toBe(buildIdOf(common1, "1.5.0"));
-    expect(buildIdOf(common1, "1.5.0")).toMatch(/^[0-9a-f]{64}$/);
+    const built = { bunVersion: "1.5.0", porffor: "c".repeat(40), porfforSeriesSha256: "d".repeat(64), preludeSha256: "e".repeat(64), workerPreludeSha256: "f".repeat(64) };
+    const id = buildIdOf(common1, built);
+    expect(id).toMatch(/^[0-9a-f]{64}$/);
+    expect(buildIdOf(common2, built)).not.toBe(id);
+    for (const key of Object.keys(built) as (keyof typeof built)[]) expect(buildIdOf(common1, { ...built, [key]: built[key] + "0" })).not.toBe(id);
   });
 
   test("every app ABI input moves the app ABI", () => {
@@ -228,7 +232,7 @@ describe("F3: the pack-time import check", () => {
         "PORF_CC jsval p_pre1__helper(jsval);",
         "extern const u32 porf_fnbase_pre1;",
         "extern const u32 porf_dbase_intl;",
-        "x = MEM + porf_zbase_pre1 + 8u;",
+        "\tx = MEM + porf_zbase_pre1 + 8u;",
       ].join("\n"),
     );
     const got = checkAppImports([text], exports, appUnits, owns).map((r) => `${r.kind} ${r.symbol}`);
@@ -244,6 +248,47 @@ describe("F3: the pack-time import check", () => {
     ]);
   });
 
+  test("it fails closed: unknown top-level shapes, foreign definitions and block-scope externs are refused", () => {
+    const passing = unit(
+      [
+        "PORF_CC u32 p_builtins__get_Array(void);",
+        "static inline __attribute__((always_inline)) PORF_CC u32 guard_p_builtins__get_Array(void) {",
+        "\treturn p_builtins__get_Array();",
+        "}",
+        "typedef struct { jsval v_body; u32 tenv; } porf_frame_p_app1_fetch;",
+        '_Static_assert(sizeof(porf_frame_p_app1_fetch) <= 40u, "coroutine frame layout");',
+        "jsval p_app1_fetch(porf_coro_call* porf_fr) {",
+        "_porf_save:;",
+        "}",
+      ].join("\n"),
+    );
+    const counts = { externs: 0, prototypes: 0, definitions: 0 };
+    expect(checkAppImports([passing], exports, appUnits, owns, counts)).toEqual([]);
+    expect(counts).toEqual({ externs: 0, prototypes: 1, definitions: 2 });
+    const text = unit(
+      [
+        "jsval g_Response = 0;",
+        "PORF_CC u32 p_builtins__get_Array(void) {",
+        "}",
+        "typedef struct { jsval a; } porf_frame_p_builtins_x;",
+        "extern struct sneaky *s;",
+        "PORF_CC jsval p_app1__f(jsval x) {",
+        "\textern jsval g_missing;",
+        "\t#include <sys/wait.h>",
+        "}",
+      ].join("\n"),
+    );
+    const got = checkAppImports([text], exports, appUnits, owns).map((r) => `${r.kind} ${r.symbol}`);
+    expect(got).toEqual([
+      "line jsval g_Response = 0;",
+      "function p_builtins__get_Array",
+      "line p_builtins_x",
+      "line extern struct sneaky *s;",
+      "global g_missing",
+      "line #include <sys/wait.h>",
+    ]);
+  });
+
   test("prototypes compare without the calling-convention macro or spacing", () => {
     expect(normalisePrototype("PORF_CC jsval  p_builtins_Error( jsval,jsval ) ;")).toBe("jsval p_builtins_Error(jsval, jsval);");
     expect(normalisePrototype("u32 p_builtins__get_Array(void);")).toBe("u32 p_builtins__get_Array(void);");
@@ -256,13 +301,26 @@ describe("the producers", () => {
   test("the template hashes the app ABI spec and records the build id, Bun and layout contract number in the manifest", () => {
     expect(template).toContain("appAbiOf(");
     expect(template).toContain("writeText(join(OUT, APP_ABI_FILE), appAbi.text);");
-    expect(template).toContain("const buildId = buildIdOf(pyJson(common_spec, null, true), bunVersion);");
+    expect(template).toContain("const buildId = buildIdOf(pyJson(common_spec, null, true), {");
     for (const field of ["      abi,\n", "      interfaceSha256,\n", "      buildId,\n", "      bunVersion,\n", "      layoutContract: SPROUT_APP_LAYOUT_CONTRACT,\n"]) expect(template).toContain(field);
     // The old whole-spec hash is the build id now, never the app ABI.
     expect(template).not.toContain("const abi = sha(pyJson(common_spec");
   });
-  test("pack.ts reads the same spec and runs the import check on every app", () => {
+  test("pack.ts reads the same spec, checks its own contract against it and runs the import check on every app", () => {
     expect(pack).toContain("readAppAbi(");
     expect(pack).toContain("checkAppImports(unitTexts, appAbi.exports");
+    expect(pack).toContain("does not describe this packer");
+    expect(pack).toContain("canonicalJson(appAbiExports(meta, image, commonCount)) !== canonicalJson(appAbi.exports)");
+    expect(pack).toContain("isAppUnitFile(file)");
+    expect(pack).toContain("throw new AppImportError(index, abi, refusals)");
+  });
+  test("an import refusal reaches the kit as a typed verdict, not a crash", () => {
+    const error = new AppImportError(0, "a".repeat(64), [{ kind: "global", symbol: "g_x", reason: "not an exported global" }]);
+    expect(error).toBeInstanceOf(Error);
+    expect(error.message).toBe("app 0 imports outside the app ABI aaaaaaaa (1): g_x: not an exported global");
+    const compileApp = readFileSync(join(ROOT, "build/a21/compile-app.ts"), "utf8");
+    expect(compileApp).toContain('status: "import_rejected", abi: error.abi, imports: error.refusals');
+    const kit = readFileSync(join(ROOT, "kit/compile.ts"), "utf8");
+    expect(kit).toContain('if (status === "import_rejected") {');
   });
 });
