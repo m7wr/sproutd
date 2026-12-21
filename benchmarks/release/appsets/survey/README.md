@@ -77,10 +77,12 @@ the compile step emit the survey specs instead of the 3,004 synthetic ones, and 
 (`ladders`) and cold-start (`cold`) stages use the request table:
 
 - **memory / apps-per-box**: each app is started and asked its own request; a row passes when every app answered
-  HTTP and the scope saw no OOM kill. Survey numbers count an HTTP answer as the app being up, including examples
-  that answer 403 by their own rule, but a 404 counts as a failure (sproutd answers `404 app not found` without
-  waking the app); the benchmark records `verify: "answered"` in every row. This measures memory and survival, not
-  output correctness; the synthetic default keeps the exact-answer check.
+  HTTP and the scope saw no OOM kill. Survey numbers count an HTTP answer as the app being up, including the
+  examples that answer 403 or 404 by their own rule, so the benchmark uses the same rule and records
+  `verify: "answered"` in every row. The one exception is sproutd's own `404 app not found` (the exact body
+  `app not found`): it means the request never reached an app, so it counts as a failure. The harness also sends its
+  own `Host` header for sproutd, replacing any `host` in an app's request, because sproutd routes by Host. This
+  measures memory and survival, not output correctness; the synthetic default keeps the exact-answer check.
 - **cold start**: the server is spawned and the first survey app's boot path is polled to its first HTTP answer.
 - **wake / load / cpu / idle**: not switched to the survey set in this change; they keep the synthetic programs.
 

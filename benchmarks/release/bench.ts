@@ -18,7 +18,7 @@
 //
 // The survey app set (`prepare ... --survey PAYLOAD/survey-requests.json`, written by appsets/survey/load.ts) measures real
 // apps instead of synthetic programs: each app is asked its own request (method, path, body) and a row passes when the app
-// answered HTTP at all, which is the rule the survey's MiB figures use. The synthetic default keeps the exact-answer check.
+// answered HTTP at all (sproutd's own `app not found` 404 excepted), which is the rule the survey's MiB figures use. The synthetic default keeps the exact-answer check.
 //
 // Every stage checks every answer against the one Bun computed in `prepare`. A row says `passed` only when every answer was
 // right and the scope saw no OOM kill.
@@ -26,6 +26,7 @@ import { spawn } from "node:child_process";
 import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { PINS } from "./versions.ts";
+import { surveyAnswered, surveyHeaders } from "./survey-rules.ts";
 import { appendJsonl, cgroupOf, checkCap, cpuList, cpuUsec, get, option, pct, read, round, sample, scope, sleep, stopUnit, warmPageCache } from "./lib.ts";
 import { HOT_MARGIN_MS, HOT_WARM_SECS, cpuSplit, hotField, hotLoadgenArgs, hotPositions, parseHot, parseHotConns, procCpuUsec, slowest, timelinePath, timelineTsv, type FirstRequest } from "./hot.ts";
 import { burnerCounts, neighbourConfigs, noisyWide } from "./noisy-wide.ts";
@@ -115,7 +116,7 @@ async function prepare(packs: string[], out: string, surveyFile = "") {
 
 // The survey set: the pack holds the real apps compiled by the scan, the worker.js and the request come from the prepared
 // tree, and there is no Bun-computed answer to compare with (a real app's handler is its own). `verify: "answered"` records
-// that the row's pass rule is "the app answered HTTP", as in the survey.
+// that the row's pass rule is "the app answered HTTP", as in the survey (sproutd's own `app not found` 404 excepted).
 function prepareSurvey(packs: string[], out: string, surveyFile: string) {
   if (packs.length !== 1) throw new Error("the survey app set is one pack");
   const survey = JSON.parse(readFileSync(surveyFile, "utf8")) as SurveySet;
@@ -379,11 +380,7 @@ async function askApp(p: Payload, s: Server, q: Program, app: string, timeoutMs 
   const row = surveyRow(p, q);
   if (!row) throw new Error(`program ${q.id} is not in the survey request table`);
   // sproutd routes by Host, so the harness's own host header must win over an app request's Host header.
-  const headers: Record<string, string> = { ...(row.request.headers ?? {}) };
-  if (s.host(app)) {
-    for (const k of Object.keys(headers)) if (k.toLowerCase() === "host") delete headers[k];
-    headers.host = s.host(app)!;
-  }
+  const headers = surveyHeaders(row.request.headers, s.host(app));
   const body = row.request.body ? readFileSync(join(p.dir, `${row.request.body}.bin`)) : undefined;
   const c = new AbortController();
   const t = setTimeout(() => c.abort(), timeoutMs);
@@ -406,13 +403,12 @@ async function waitReady(s: Server, app: string, path: string, deadlineMs = 300_
     await sleep(20);
   }
 }
-/** The survey's readiness rule: any HTTP answer, including an app's own 403, but not 404 (sproutd answers `404 app not found` without waking the app). */
-const surveyAnswered = (status: number) => status > 0 && status !== 404;
+/** The survey's readiness rule: any HTTP answer, including an app's own 403 or 404. Only sproutd's own `app not found` 404 fails (see survey-rules.ts). */
 async function waitAnswered(p: Payload, s: Server, q: Program, app: string, deadlineMs = 300_000) {
   const t = Date.now();
   for (;;) {
     const r = await askApp(p, s, q, app, 15_000);
-    if (surveyAnswered(r.status)) return r;
+    if (surveyAnswered(s.engine, r)) return r;
     if (Date.now() - t > deadlineMs || s.child.exitCode !== null) throw new Error(`${s.engine} not ready: ${r.status} ${r.body.slice(0, 100)} ${s.stderr().slice(-400)}`);
     await sleep(20);
   }
@@ -439,7 +435,7 @@ async function density(p: Payload, engine: string, count: number, memoryMax: str
     for (const [name, q] of apps) {
       if (survey) {
         const a = await askApp(p, s, q, name);
-        if (!surveyAnswered(a.status)) throw new Error(`app ${name} did not answer: ${a.body}`);
+        if (!surveyAnswered(s.engine, a)) throw new Error(`app ${name} did not answer: ${a.body}`);
         continue;
       }
       const a = await ask(s, name, "/proof?x=11"), b = await ask(s, name, "/runtime-app");
@@ -457,7 +453,7 @@ async function density(p: Payload, engine: string, count: number, memoryMax: str
     const one = async (i: number, phase: string) => {
       const [name, q] = apps[i]!;
       const r = survey ? await askApp(p, s!, q, name) : await ask(s!, name, "/proof?x=11");
-      const ok = survey ? surveyAnswered(r.status) : r.status === 200 && r.body === q.expected;
+      const ok = survey ? surveyAnswered(s!.engine, r) : r.status === 200 && r.body === q.expected;
       if (!ok && bad.length < 200) bad.push({ app: i, id: q.id, phase, status: r.status, body: r.body.slice(0, 160), ms: round(r.ms, 1) });
       return { ok, ms: r.ms };
     };
@@ -531,7 +527,7 @@ async function cold(p: Payload, engine: string, samples: number, trial: number, 
     let r;
     for (;;) {
       r = survey ? await askApp(p, s, q, app, 3000) : await get(url, 2000, engine === "sproutd" ? "hello.localhost" : undefined);
-      if (survey ? surveyAnswered(r.status) : r.status === 200) break;
+      if (survey ? surveyAnswered(engine, r) : r.status === 200) break;
       if (performance.now() - t0 > 30_000) throw new Error(`cold: no answer ${r.status} ${s.stderr().slice(-300)}`);
       await sleep(0.5);
     }
