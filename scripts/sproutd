@@ -9,8 +9,8 @@
 #                                     a compile runs kills it and compiles the newest source; the stale build is never swapped in.
 #                                     With inotifywait (inotify-tools, Linux) installed a save is seen at once; else it polls each second
 #   sproutd serve --verbose ...       also print what a start knows (SPROUTD_VERBOSE=1 does the same; see sproutd serve --help)
-#   sproutd build ./my-app [--out DIR]   compile only (for CI): DIR gets module.so, wrangler.jsonc and build.json, and a copy of an
-#                                        assets.directory outside the project (../client), with the output wrangler file naming the copy
+#   sproutd build ./my-app [--out DIR]   compile only (for CI): DIR gets module.so, wrangler.jsonc and build.json, and a copy of
+#                                        assets.directory (an outside one like ../client is copied by name and rewritten in the output wrangler file)
 #   sproutd service install [--listen [HOST:]PORT] | uninstall | status    run it as a systemd user service (sproutd service --help)
 #   sproutd --version (or -V)        the release version
 #   sproutd status | list | logs | tail | ...   the daemon's own commands, unchanged
@@ -367,27 +367,30 @@ place() {
   cp "$1" "$2.tmp.$$" && mv -f "$2.tmp.$$" "$2"
 }
 
-# copy_outside_assets PROJECT DEST: an assets.directory outside the project (../client, the folder a framework writes
-# beside the server folder) is copied into DEST under its own name, and DEST/wrangler.jsonc is rewritten to name the
-# copy (./client), so serving DEST elsewhere finds it. The copy is made in a temp folder inside DEST and renamed
-# over the target, and it carries a .sproutd-assets-copy marker: an earlier copy (or an empty folder) is replaced,
-# so a deleted asset does not linger, but a folder sproutd did not make is refused, never deleted (with --out . an
-# assets folder named src or dist must not take the user's folder of that name with it). Dot-names and symlinks are
-# skipped, as the compile kit skips them when it bakes the same directory. Returns 0 when there is nothing to copy
-# or the copy is in place, 1 when the directory is left for the caller to note (inside the project, missing,
-# overlapping DEST, or no Bun to read the wrangler file with: a cached build on a serve-only install), and 2 when a
-# copy or the rewrite was tried and failed, or the target was refused. Only the one string value in the output
-# wrangler file changes; its comments and layout stay.
-copy_outside_assets() {
-  coa_bun=$BUN
-  if [ -z "$coa_bun" ]; then
-    if [ -n "${SPROUTD_BUN:-}" ] && [ -x "$SPROUTD_BUN" ]; then coa_bun=$SPROUTD_BUN
-    elif [ "$USE_SYSTEM_BUN" = 1 ]; then coa_bun=$(command -v bun 2>/dev/null) || coa_bun=
-    elif [ -x "$HERE/../../bun/bun" ]; then coa_bun=$HERE/../../bun/bun; fi
+# copy_assets PROJECT DEST: copies assets.directory into DEST so serving DEST elsewhere finds it. When the directory is
+# inside the project (./public, ./dist/client), it is copied to the same relative path under DEST (and DEST/wrangler.jsonc
+# is left untouched unless its value would not resolve there from DEST, such as an absolute path, symlink or ".." segment).
+# When it is outside the project (../client, the folder a framework writes beside the server folder), it is copied into DEST
+# under its own name and DEST/wrangler.jsonc is rewritten to name the copy (./client). The copy is made in a temp folder
+# inside DEST and renamed over the target, and it carries a .sproutd-assets-copy marker: an earlier copy (or an empty
+# folder) is replaced, so a deleted asset does not linger, but a folder sproutd did not make (or a symlink/non-directory
+# parent) is refused, never deleted (with --out . an assets folder named src or dist must not take the user's folder of
+# that name with it). Dot-names and symlinks are skipped, as the compile kit skips them when it bakes the same directory.
+# Returns 0 when there is nothing to copy (including --out pointing at the project itself) or the copy is in place, 1 when
+# the directory is left for the caller to note (the project folder itself ".", missing, overlapping DEST, or no Bun to read
+# the wrangler file with: a cached build on a serve-only install), and 2 when a copy or the rewrite was tried and failed, or
+# the target was refused. When rewritten, only the one string value in the output wrangler file changes; its comments and
+# layout stay.
+copy_assets() {
+  ca_bun=$BUN
+  if [ -z "$ca_bun" ]; then
+    if [ -n "${SPROUTD_BUN:-}" ] && [ -x "$SPROUTD_BUN" ]; then ca_bun=$SPROUTD_BUN
+    elif [ "$USE_SYSTEM_BUN" = 1 ]; then ca_bun=$(command -v bun 2>/dev/null) || ca_bun=
+    elif [ -x "$HERE/../../bun/bun" ]; then ca_bun=$HERE/../../bun/bun; fi
   fi
-  [ -n "$coa_bun" ] || return 1
+  [ -n "$ca_bun" ] || return 1
   # shellcheck disable=SC2016 # JavaScript, not shell
-  "$coa_bun" -e '
+  "$ca_bun" -e '
     const fs = require("fs"), path = require("path");
     const [project, dest] = process.argv.slice(1);
     const wrangler = path.join(dest, "wrangler.jsonc");
@@ -396,24 +399,55 @@ copy_outside_assets() {
     if (!config || typeof config !== "object" || !("assets" in config)) process.exit(0);
     const directory = config.assets && config.assets.directory;
     if (typeof directory !== "string" || !directory) process.exit(1);
-    let projectReal, source;
+    let projectReal, source, destReal;
     try {
       projectReal = fs.realpathSync(project);
       source = fs.realpathSync(path.resolve(projectReal, directory));
       if (!fs.statSync(source).isDirectory()) process.exit(1);
+      destReal = fs.realpathSync(dest);
     } catch { process.exit(1); }
-    // Inside the project (or the project itself): left to the note, as before.
-    if (source === projectReal || source.startsWith(projectReal + path.sep)) process.exit(1);
-    let name = path.basename(source);
-    if (!name || ["module.so", "wrangler.jsonc", "wrangler.json", "build.json", "inputs"].includes(name)) name = "assets";
-    const destReal = fs.realpathSync(dest);
-    const target = path.join(destReal, name);
-    if (target !== source) {
+    // The project itself ("."): left to the note, so the build never copies project sources into the output.
+    if (source === projectReal) process.exit(1);
+    const inside = source.startsWith(projectReal + path.sep);
+    let rel, target, rewrite;
+    if (inside) {
+      const sub = path.relative(projectReal, source);
+      rel = "./" + sub.split(path.sep).join("/");
+      target = path.join(destReal, sub);
+      // Keep the wrangler file untouched when its path already resolves to target from destReal without "..".
+      const hasDotDot = directory.split(/[\\/]/).includes("..");
+      rewrite = hasDotDot || path.isAbsolute(directory) || path.resolve(destReal, directory) !== target;
+    } else {
+      let name = path.basename(source);
+      if (!name || ["module.so", "wrangler.jsonc", "wrangler.json", "build.json", "inputs"].includes(name)) name = "assets";
+      rel = "./" + name;
+      target = path.join(destReal, name);
+      rewrite = true;
+    }
+    if (target === source) {
+      // --out is the project itself (or resolves the assets directory onto itself): nothing to copy, and never
+      // rewrite the project'\''s own wrangler file in place.
+      if (destReal === projectReal) process.exit(0);
+    } else {
       // Copying a folder into itself, or replacing a folder the source sits in, would not end well: leave the note.
       if (target.startsWith(source + path.sep) || source.startsWith(target + path.sep)) process.exit(1);
+      // For a nested target (e.g. dist/public), refuse if any existing parent under destReal is a symlink or file,
+      // so we never write outside destReal or overwrite a user file.
+      const relParts = path.relative(destReal, target).split(path.sep);
+      const parentsSafe = () => {
+        let cur = destReal;
+        for (const part of relParts.slice(0, -1)) {
+          cur = path.join(cur, part);
+          let st;
+          try { st = fs.lstatSync(cur); } catch (e) { if (e.code === "ENOENT") return true; throw e; }
+          if (!st.isDirectory()) return false;
+        }
+        return true;
+      };
       // Only an earlier copy of ours (it carries the marker) or an empty folder may be replaced; anything else in
       // the way belongs to the user, so refuse rather than delete it.
       const replaceable = () => {
+        if (!parentsSafe()) return false;
         let st;
         try { st = fs.lstatSync(target); } catch (e) { if (e.code === "ENOENT") return true; throw e; }
         if (!st.isDirectory()) return false;
@@ -426,7 +460,7 @@ copy_outside_assets() {
           failure = `sproutd: refusing to replace ${target}: it was not made by sproutd (move it aside, or build into another --out folder)`;
         } else {
           tmp = fs.mkdtempSync(path.join(destReal, ".sproutd-assets-"));
-          const staged = path.join(tmp, name);
+          const staged = path.join(tmp, "assets");
           // The kit walk (kit/compile.ts walkAssets): no dot-names at any level, regular files and folders only,
           // so a .env, a .git or a symlink out of the assets folder is never copied into the output.
           fs.cpSync(source, staged, { recursive: true, filter: (from) => {
@@ -439,6 +473,7 @@ copy_outside_assets() {
           if (!replaceable()) {
             failure = `sproutd: refusing to replace ${target}: it was not made by sproutd (move it aside, or build into another --out folder)`;
           } else {
+            fs.mkdirSync(path.dirname(target), { recursive: true });
             fs.rmSync(target, { recursive: true, force: true });
             fs.renameSync(staged, target);
           }
@@ -450,6 +485,7 @@ copy_outside_assets() {
       }
       if (failure) { console.error(failure); process.exit(2); }
     }
+    if (!rewrite) process.exit(0);
     // Rewrite the one value: the "directory" string of the top-level "assets" object, found by scanning strings,
     // comments and brace depth, so a "directory" elsewhere (vars, a comment) is never touched.
     const skip = (i) => {
@@ -487,8 +523,8 @@ copy_outside_assets() {
       }
     }
     let out;
-    if (span && JSON.parse(text.slice(span.start, span.end)) === directory) out = text.slice(0, span.start) + JSON.stringify("./" + name) + text.slice(span.end);
-    else { config.assets.directory = "./" + name; out = JSON.stringify(config, null, 2) + "\n"; }
+    if (span && JSON.parse(text.slice(span.start, span.end)) === directory) out = text.slice(0, span.start) + JSON.stringify(rel) + text.slice(span.end);
+    else { config.assets.directory = rel; out = JSON.stringify(config, null, 2) + "\n"; }
     try { fs.writeFileSync(wrangler + ".tmp", out); fs.renameSync(wrangler + ".tmp", wrangler); }
     catch (e) { console.error(`sproutd: rewriting ${wrangler}: ${e.message}`); process.exit(2); }
   ' "$1" "$2"
@@ -604,7 +640,7 @@ cmd_serve() {
   --verbose                      With the daemon's --verbose (above): also print a line before each compile and the kit's notes
   --use-system-bun               Compile with the bun on PATH (Bun $BUN_MIN or later) instead of sproutd's own
   sproutd build TARGET [--out DIR]   Compile only; with --out, DIR gets the compiled app (a folder of projects: DIR/NAME each),
-                                     and a copy of an assets.directory outside the project, which the output wrangler file then names"
+                                     and a copy of its assets.directory (an outside one is rewritten in the output wrangler file)"
     exit 0
   fi
 
@@ -1023,8 +1059,8 @@ cmd_build() {
   TARGET is a project (a wrangler.json, wrangler.jsonc or wrangler.toml, or its directory) or a folder of projects.
   Without --out, the build goes to PROJECT/.sproutboat/build/sproutd/, where sproutd serve PROJECT finds it.
   With --out, DIR gets module.so, wrangler.jsonc and build.json (a folder of projects: DIR/NAME for each), which
-  sproutd serve DIR serves anywhere. An assets.directory outside the project (../client) is copied into DIR too and
-  the wrangler file there is rewritten to name the copy. --use-system-bun compiles with the bun on PATH (Bun $BUN_MIN or later)."
+  sproutd serve DIR serves anywhere. An assets.directory is copied into DIR too (at the same relative path when
+  inside the project, or by name with the output wrangler file rewritten when outside). --use-system-bun compiles with the bun on PATH (Bun $BUN_MIN or later)."
         exit 0 ;;
       -*) die "build: unknown option $1 (usage: sproutd build TARGET [--out DIR])" ;;
       *) targets=$targets$1$nl; shift ;;
@@ -1056,13 +1092,13 @@ cmd_build() {
       mkdir -p "$dest" || die "cannot make $dest"
       rm -f "$dest/wrangler.json"
       for f in wrangler.jsonc build.json module.so; do place "$from/$f" "$dest/$f"; done
-      coa_code=0
-      copy_outside_assets "$dir" "$dest" || coa_code=$?
-      if [ "$coa_code" = 1 ]; then
+      ca_code=0
+      copy_assets "$dir" "$dest" || ca_code=$?
+      if [ "$ca_code" = 1 ]; then
         if grep -q '"assets"' "$from/wrangler.jsonc" 2>/dev/null; then
           say "sproutd: note: $(app_name "$dir") has static assets: copy its assets.directory into $dest too (the build does not)"
         fi
-      elif [ "$coa_code" != 0 ]; then
+      elif [ "$ca_code" != 0 ]; then
         die "copying the assets.directory of $(app_name "$dir") into $dest failed"
       fi
       say "sproutd: $(app_name "$dir") -> $dest"

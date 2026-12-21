@@ -1511,3 +1511,132 @@ test("build --out into a non-empty folder refuses to replace a folder sproutd di
   expect(again.code).toBe(0);
   expect(readFileSync(join(l.dir, "release/app/shared-assets/index.html"), "utf8")).toBe("<h1>one</h1>");
 });
+
+test("build --out copies an assets.directory inside the project at the same relative path, skips dotfiles and symlinks, and replaces on rebuild", () => {
+  const l = layout();
+  const app = project(l.dir, "app");
+  mkdirSync(join(app, "public/css"), { recursive: true });
+  mkdirSync(join(app, "public/img/icons"), { recursive: true });
+  writeFileSync(join(app, "public/index.html"), "<h1>one</h1>");
+  writeFileSync(join(app, "public/css/site.css"), "body{}");
+  writeFileSync(join(app, "public/img/icons/a b.txt"), "icon");
+  writeFileSync(join(app, "public/_headers"), "/*\n  X-A: 1\n");
+  writeFileSync(join(app, "public/.env"), "not copied");
+  mkdirSync(join(app, "public/.git"));
+  writeFileSync(join(app, "public/.git/config"), "[core]\n");
+  writeFileSync(join(app, "public/css/.hidden"), "h");
+  symlinkSync(join(app, "public/index.html"), join(app, "public/link.html"));
+  symlinkSync(join(app, "public/css"), join(app, "public/img/linked-css"));
+  const wranglerText = `{\n  // assets inside the project\n  "name": "app", "main": "src/index.js",\n  "assets": { "directory": "./public", "binding": "ASSETS", },\n}\n`;
+  writeFileSync(join(app, "wrangler.jsonc"), wranglerText);
+
+  const r = run(l, ["build", "./app", "--out", "./release/app"]);
+  expect(r.code).toBe(0);
+  expect(r.err).not.toContain("has static assets");
+  expect(readFileSync(join(l.dir, "release/app/public/index.html"), "utf8")).toBe("<h1>one</h1>");
+  expect(readFileSync(join(l.dir, "release/app/public/css/site.css"), "utf8")).toBe("body{}");
+  expect(readFileSync(join(l.dir, "release/app/public/img/icons/a b.txt"), "utf8")).toBe("icon");
+  expect(readFileSync(join(l.dir, "release/app/public/_headers"), "utf8")).toContain("X-A: 1");
+  expect(existsSync(join(l.dir, "release/app/public/.sproutd-assets-copy"))).toBe(true);
+  for (const skipped of [".env", ".git", "css/.hidden", "link.html", "img/linked-css"]) {
+    expect(existsSync(join(l.dir, "release/app/public", skipped))).toBe(false);
+  }
+  // Relative inside path needs no rewrite: the output wrangler file keeps its exact text.
+  expect(readFileSync(join(l.dir, "release/app/wrangler.jsonc"), "utf8")).toBe(wranglerText);
+
+  // A rebuild replaces the copy: a deleted asset does not linger, an edited one follows.
+  rmSync(join(app, "public/css/site.css"));
+  writeFileSync(join(app, "public/index.html"), "<h1>two</h1>");
+  const again = run(l, ["build", "./app", "--out", "./release/app"]);
+  expect(again.code).toBe(0);
+  expect(again.err).not.toContain("has static assets");
+  expect(existsSync(join(l.dir, "release/app/public/css/site.css"))).toBe(false);
+  expect(readFileSync(join(l.dir, "release/app/public/index.html"), "utf8")).toBe("<h1>two</h1>");
+
+  // A nested relative path (./dist/public) is copied to the same nested path under --out.
+  mkdirSync(join(app, "dist/public"), { recursive: true });
+  writeFileSync(join(app, "dist/public/index.html"), "<h1>nested</h1>");
+  writeFileSync(join(app, "wrangler.jsonc"), `{ "name": "app", "main": "src/index.js", "assets": { "directory": "./dist/public" } }\n`);
+  const nested = run(l, ["build", "./app", "--out", "./release/nested"]);
+  expect(nested.code).toBe(0);
+  expect(nested.err).not.toContain("has static assets");
+  expect(readFileSync(join(l.dir, "release/nested/dist/public/index.html"), "utf8")).toBe("<h1>nested</h1>");
+  expect(existsSync(join(l.dir, "release/nested/dist/public/.sproutd-assets-copy"))).toBe(true);
+  expect(readFileSync(join(l.dir, "release/nested/wrangler.jsonc"), "utf8")).toContain(`"directory": "./dist/public"`);
+
+  // An absolute assets.directory pointing inside the project is copied to its relative path and rewritten.
+  writeFileSync(join(app, "wrangler.jsonc"), `{ "name": "app", "main": "src/index.js", "assets": { "directory": ${JSON.stringify(join(app, "public"))} } }\n`);
+  const abs = run(l, ["build", "./app", "--out", "./release/abs"]);
+  expect(abs.code).toBe(0);
+  expect(abs.err).not.toContain("has static assets");
+  expect(readFileSync(join(l.dir, "release/abs/public/index.html"), "utf8")).toBe("<h1>two</h1>");
+  expect(readFileSync(join(l.dir, "release/abs/wrangler.jsonc"), "utf8")).toContain(`"directory": "./public"`);
+});
+
+test("build --out with an inside assets.directory refuses non-sproutd folders, handles --out inside the project, and leaves '.' or overlapping --out to the note", () => {
+  const l = layout();
+  const app = project(l.dir, "app");
+  mkdirSync(join(app, "public"), { recursive: true });
+  writeFileSync(join(app, "public/index.html"), "<h1>one</h1>");
+  writeFileSync(join(app, "wrangler.jsonc"), `{ "name": "app", "main": "src/index.js", "assets": { "directory": "./public" } }\n`);
+
+  // A pre-existing folder without the marker is refused and left untouched.
+  mkdirSync(join(l.dir, "release/app/public"), { recursive: true });
+  writeFileSync(join(l.dir, "release/app/public/keep.txt"), "mine");
+  const refused = run(l, ["build", "./app", "--out", "./release/app"]);
+  expect(refused.code).not.toBe(0);
+  expect(refused.err).toContain("refusing to replace");
+  expect(refused.err).toContain("not made by sproutd");
+  expect(readFileSync(join(l.dir, "release/app/public/keep.txt"), "utf8")).toBe("mine");
+  expect(existsSync(join(l.dir, "release/app/public/index.html"))).toBe(false);
+  expect(readdirSync(join(l.dir, "release/app")).filter((f) => f.startsWith(".sproutd-assets-"))).toEqual([]);
+
+  // --out inside the project (sibling of public): copies into app/dist/public and does not count as source on the next build.
+  const insideOut = run(l, ["build", "./app", "--out", "./app/dist"]);
+  expect(insideOut.code).toBe(0);
+  expect(insideOut.err).not.toContain("has static assets");
+  expect(readFileSync(join(app, "dist/public/index.html"), "utf8")).toBe("<h1>one</h1>");
+  expect(existsSync(join(app, "dist/public/.sproutd-assets-copy"))).toBe(true);
+  const compiledSoFar = compiles(l);
+  const insideAgain = run(l, ["build", "./app", "--out", "./app/dist"]);
+  expect(insideAgain.code).toBe(0);
+  expect(compiles(l)).toBe(compiledSoFar);
+
+  // --out equal to or inside assets.directory: overlapping, left to the note and never copied into itself.
+  const overlap = run(l, ["build", "./app", "--out", "./app/public"]);
+  expect(overlap.code).toBe(0);
+  expect(overlap.err).toContain("has static assets");
+  expect(existsSync(join(app, "public/public"))).toBe(false);
+
+  // --out equal to the project itself: assets are already in place (nothing to copy, no marker written to source, no note).
+  const sameApp = project(l.dir, "sameapp");
+  mkdirSync(join(sameApp, "public"), { recursive: true });
+  writeFileSync(join(sameApp, "public/index.html"), "<h1>same</h1>");
+  writeFileSync(join(sameApp, "wrangler.jsonc"), `{ "name": "sameapp", "main": "src/index.js", "assets": { "directory": "./public" } }\n`);
+  const sameOut = run(l, ["build", "./sameapp", "--out", "./sameapp"]);
+  expect(sameOut.code).toBe(0);
+  expect(sameOut.err).not.toContain("has static assets");
+  expect(readFileSync(join(sameApp, "public/index.html"), "utf8")).toBe("<h1>same</h1>");
+  expect(existsSync(join(sameApp, "public/.sproutd-assets-copy"))).toBe(false);
+
+  // assets.directory set to "." (the project itself): left to the note so project sources are not copied.
+  const selfApp = project(l.dir, "selfapp");
+  writeFileSync(join(selfApp, "wrangler.jsonc"), `{ "name": "selfapp", "main": "src/index.js", "assets": { "directory": "." } }\n`);
+  const selfOut = run(l, ["build", "./selfapp", "--out", "./release/selfapp"]);
+  expect(selfOut.code).toBe(0);
+  expect(selfOut.err).toContain("has static assets");
+  expect(existsSync(join(l.dir, "release/selfapp/src"))).toBe(false);
+
+  // A nested target whose parent under --out is a symlink is refused rather than writing through the link.
+  const nestedApp = project(l.dir, "nestedapp");
+  mkdirSync(join(nestedApp, "dist/public"), { recursive: true });
+  writeFileSync(join(nestedApp, "dist/public/index.html"), "<h1>nested</h1>");
+  writeFileSync(join(nestedApp, "wrangler.jsonc"), `{ "name": "nestedapp", "main": "src/index.js", "assets": { "directory": "./dist/public" } }\n`);
+  mkdirSync(join(l.dir, "outside-target"), { recursive: true });
+  mkdirSync(join(l.dir, "release/symparent"), { recursive: true });
+  symlinkSync(join(l.dir, "outside-target"), join(l.dir, "release/symparent/dist"));
+  const symRefused = run(l, ["build", "./nestedapp", "--out", "./release/symparent"]);
+  expect(symRefused.code).not.toBe(0);
+  expect(symRefused.err).toContain("refusing to replace");
+  expect(existsSync(join(l.dir, "outside-target/public"))).toBe(false);
+});
