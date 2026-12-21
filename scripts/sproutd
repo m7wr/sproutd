@@ -1047,6 +1047,16 @@ cmd_build() {
     if [ -d "$t" ] && [ "$(kind_of "$t")" = other ]; then folder=1; fi
     list=$(projects_of "$t")
     [ -n "$list" ] || die "$t: no wrangler.json, wrangler.jsonc or wrangler.toml in it or in its folders"
+    if [ -n "$out" ]; then
+      printf '%s\n' "$list" | while IFS="$(printf '\t')" read -r dir _; do
+        if [ "$folder" = 1 ]; then dest=${out%/}/$(app_name "$dir"); else dest=$out; fi
+        dir_real=$(CDPATH='' cd -P "$dir" 2>/dev/null && pwd) || dir_real=
+        dest_real=$(CDPATH='' cd -P "$dest" 2>/dev/null && pwd) || dest_real=
+        if [ -n "$dir_real" ] && [ "$dest_real" = "$dir_real" ]; then
+          die "build --out $dest is the project folder itself: build into another folder (for example ${dest%/}/dist or ./release/$(app_name "$dir"))"
+        fi
+      done || exit 1
+    fi
     printf '%s\n' "$list" | while IFS="$(printf '\t')" read -r dir wrangler; do
       need_kit "$(app_name "$dir")"
       hash=$(project_hash "$dir" "$KIT" "$wrangler")

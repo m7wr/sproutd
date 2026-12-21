@@ -635,6 +635,46 @@ test("sproutd build --out inside the project: the second build is up to date, th
   expect(compiles(l)).toBe(1);
 });
 
+test("sproutd build --out equal to the project folder refuses before compiling and leaves the project untouched", () => {
+  const l = layout();
+  const app = join(l.dir, "app");
+  const wrangler = `{ "name": "app", "main": "src/index.js" }\n`;
+  const source = "export default { fetch() { return new Response('hi') } }\n";
+  mkdirSync(join(app, "src"), { recursive: true });
+  writeFileSync(join(app, "wrangler.json"), wrangler);
+  writeFileSync(join(app, "src/index.js"), source);
+
+  const r = run(l, ["build", "./app", "--out", "./app"]);
+  expect(r.code).not.toBe(0);
+  expect(r.err).toContain("./app");
+  expect(r.err).toContain("project folder itself");
+  expect(readFileSync(join(app, "wrangler.json"), "utf8")).toBe(wrangler);
+  expect(readFileSync(join(app, "src/index.js"), "utf8")).toBe(source);
+  expect(existsSync(join(app, "module.so"))).toBe(false);
+  expect(existsSync(join(app, "wrangler.jsonc"))).toBe(false);
+  expect(compiles(l)).toBe(0);
+
+  // Folder-of-projects form: --out ./apps maps each project to ./apps/NAME (the project folder itself).
+  const alpha = join(l.dir, "apps/alpha");
+  const beta = join(l.dir, "apps/beta");
+  for (const [dir, name] of [[alpha, "alpha"], [beta, "beta"]] as const) {
+    mkdirSync(join(dir, "src"), { recursive: true });
+    writeFileSync(join(dir, "wrangler.json"), `{ "name": "${name}", "main": "src/index.js" }\n`);
+    writeFileSync(join(dir, "src/index.js"), source);
+  }
+  const folder = run(l, ["build", "./apps", "--out", "./apps"]);
+  expect(folder.code).not.toBe(0);
+  expect(folder.err).toMatch(/\.\/apps\/(alpha|beta)/);
+  expect(folder.err).toContain("project folder itself");
+  for (const [dir, name] of [[alpha, "alpha"], [beta, "beta"]] as const) {
+    expect(readFileSync(join(dir, "wrangler.json"), "utf8")).toBe(`{ "name": "${name}", "main": "src/index.js" }\n`);
+    expect(readFileSync(join(dir, "src/index.js"), "utf8")).toBe(source);
+    expect(existsSync(join(dir, "module.so"))).toBe(false);
+    expect(existsSync(join(dir, "wrangler.jsonc"))).toBe(false);
+  }
+  expect(compiles(l)).toBe(0);
+});
+
 test("a build output reached through a symlink inside the project is output too", () => {
   const l = layout();
   const p = project(l.dir, "linked");
