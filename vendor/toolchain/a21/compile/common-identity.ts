@@ -13,6 +13,10 @@ export interface DynamicMeta {
   fnNameOff: number[];
   imageEnd: number;
   staticEnd: number;
+  /** Actual end of zero data before the template clamps staticEnd to ZERO_END (render P27 metadata). */
+  zeroDataEnd?: number;
+  /** App-unit static pointer slots, stored unit-relative (render P27 metadata). */
+  relocs?: { at: number; unit: string; zero: boolean }[];
   pinnedGlobals?: string[];
   funcs: PythonJsonValue[];
   globals: { name: string; type: string }[];
