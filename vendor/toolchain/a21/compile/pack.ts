@@ -3,6 +3,7 @@ import {
   cpSync,
   existsSync,
   mkdirSync,
+  readdirSync,
   readFileSync,
   realpathSync,
   renameSync,
@@ -33,6 +34,7 @@ import {
   readJson,
   type DynamicMeta,
 } from "./common-identity";
+import { APP_ABI_FILE, checkAppImports, readAppAbi } from "./app-abi";
 import { pythonJson, type PythonJsonValue } from "./python-json";
 import {
   appBaseDefinitions,
@@ -181,6 +183,10 @@ export function packAdmitted(options: PackOptions): string {
   if (frozenManifest.interfaceSha256 !== frozenInterfaceSha) {
     throw new Error(`${frozen}: app-0/interface.json sha256 ${frozenInterfaceSha.slice(0, 12)} differs from manifest.json interfaceSha256 ${String(frozenManifest.interfaceSha256 ?? "missing").slice(0, 12)}`);
   }
+  // Design 069: the app ABI is the sha256 of the generation's app-abi.json, whose export table every app's imports are checked against (F3).
+  const appAbiPath = join(frozen, APP_ABI_FILE);
+  if (!existsSync(appAbiPath)) throw new Error(`${frozen} has no ${APP_ABI_FILE} (069 app ABI spec)`);
+  const appAbi = readAppAbi(readFileSync(appAbiPath, "utf8"), frozenManifest, frozen);
   const results = readJson<{ results: (Row & Record<string, PythonJsonValue>)[] }>(
     join(scanDir, "results.json"),
   ).results;
@@ -235,6 +241,21 @@ export function packAdmitted(options: PackOptions): string {
     const relocs = meta.relocs;
     if (typeof meta.zeroDataEnd !== "number" || !Array.isArray(relocs))
       throw new Error(`app ${index}: metadata lacks zeroDataEnd/relocs: the generation's compiler tree lacks the render relative-addressing patch (draft 0027)`);
+    // F3: every symbol the app's own units declare and do not define must be in the app ABI's export table, with the same C type or
+    // prototype; otherwise the module could bind to something a later generation of the same app ABI is free to change.
+    const cDir = join(src, "c");
+    const unitFiles = new Set(
+      readdirSync(cDir)
+        .map((file) => file.replace(/\.gz$/, ""))
+        .filter((file) => appUnits.some((unit) => file.endsWith(`.${unit}.c`))),
+    );
+    const unitTexts = [...unitFiles].sort().map((file) => unpacked(join(cDir, file)).toString("utf8"));
+    check(unitTexts.length > 0, `app ${index}: no C file for its units ${appUnits.join(", ")}`);
+    const refusals = checkAppImports(unitTexts, appAbi.exports, new Set(appUnits), (name) => appOwnsGlobal(meta, commonCount, name));
+    if (refusals.length > 0) {
+      const head = refusals.slice(0, 8).map((r) => `${r.symbol}: ${r.reason}`).join("; ");
+      throw new Error(`app ${index} imports outside the app ABI ${abi.slice(0, 8)} (${refusals.length}): ${head}`);
+    }
     const zeroSize = meta.zeroDataEnd - commonZeroEnd;
     if (!(zeroSize >= 0)) throw new Error(`app ${index}: zero data end ${meta.zeroDataEnd} precedes common zero end ${commonZeroEnd}`);
     const parts: string[] = ['#include "sprout-app-abi.h"\nextern jsval porf_promise_settled(jsval,i32);\n'];

@@ -55,6 +55,8 @@ export interface ScanRow {
   compileMs?: number;
   changedGlobals?: string[];
   changedUnits?: string[];
+  /** Design 069: set on an abi_rejected row when the generation was built with another Bun than this compile runs. */
+  bunMismatch?: string;
   cached?: boolean;
 }
 
@@ -227,6 +229,22 @@ interface CacheManifest {
   appSha256?: string;
   appFiles?: number;
   appBytes?: number;
+  /** Design 069: the app ABI (64 hex) and build id (64 hex) of the generation this entry was compiled against, from its manifest.json. */
+  generationAbi?: string;
+  generationBuildId?: string;
+}
+
+/** The app ABI and build id the generation's manifest.json records, for the cache entry stamp (undefined when it records none). */
+function generationStamp(frozen: string): { generationAbi?: string; generationBuildId?: string } {
+  try {
+    const manifest = JSON.parse(readFileSync(join(frozen, "manifest.json"), "utf8")) as Record<string, unknown>;
+    const out: { generationAbi?: string; generationBuildId?: string } = {};
+    if (typeof manifest.abi === "string" && /^[0-9a-f]{64}$/.test(manifest.abi)) out.generationAbi = manifest.abi;
+    if (typeof manifest.buildId === "string" && /^[0-9a-f]{64}$/.test(manifest.buildId)) out.generationBuildId = manifest.buildId;
+    return out;
+  } catch {
+    return {};
+  }
 }
 
 /** The compiler flags for one program; the key records both values so a different flag set cannot hit. */
@@ -460,6 +478,7 @@ export async function writeAdmissionCache(write: AdmissionCacheWrite): Promise<v
         allowIntrinsics: flags.allowIntrinsics,
         bunVersion: flags.bunVersion,
         rowSha256: sha256Hex(rowText),
+        ...generationStamp(location.frozen),
       };
       if (appDigest !== undefined) {
         manifest.appSha256 = appDigest.sha256;
@@ -727,7 +746,7 @@ export async function scanPrograms(options: ScanOptions): Promise<{ rows: ScanRo
       2,
     ),
   );
-  const frozenManifest = readJson<{ abi: string; interfaceSha256?: string }>(join(frozen, "manifest.json"));
+  const frozenManifest = readJson<{ abi: string; interfaceSha256?: string; bunVersion?: string }>(join(frozen, "manifest.json"));
   const frozenInterface = join(frozen, "app-0/interface.json");
   if (!existsSync(frozenInterface)) throw new Error(`${frozen} has no app-0/interface.json (069 interface dump)`);
   const frozenInterfaceSha = sha256Hex(readFileSync(frozenInterface));
@@ -855,6 +874,11 @@ export async function scanPrograms(options: ScanOptions): Promise<{ rows: ScanRo
       commonFunctionCount: actual.commonFunctionCount,
       compileMs: Math.round(performance.now() - started),
     });
+    // Design 069: the generation records the Bun that ran its compiler; a different Bun can compile the shared units differently, so
+    // a refusal names both versions instead of leaving only the changed parts to explain it.
+    if (changed.length > 0 && typeof frozenManifest.bunVersion === "string" && frozenManifest.bunVersion !== Bun.version) {
+      row.bunMismatch = `the generation was built with Bun ${frozenManifest.bunVersion}, this compile runs Bun ${Bun.version}`;
+    }
     if (changed.includes("commonGlobals")) {
       const known = new Set(baseline.commonGlobals.map((global) => global.name));
       const added = new Set(

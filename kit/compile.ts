@@ -171,6 +171,7 @@ export function checkKit(kitRoot: string): KitManifest {
     "build/a21/compile-app.ts",
     "generation/manifest.json",
     "generation/app-0/interface.json",
+    "generation/app-0/app-abi.json",
     "generation/app-0/shared-prelude.js",
   ].filter((rel) => !existsSync(join(kitRoot, rel)));
   for (const rel of missing) bad.push(`${rel}: missing from the kit`);
@@ -178,6 +179,12 @@ export function checkKit(kitRoot: string): KitManifest {
   if (existsSync(interfaceFile)) {
     const got = sha256(readFileSync(interfaceFile));
     if (got !== declaredInterfaceSha256) bad.push(`generation/app-0/interface.json: sha256 ${got.slice(0, 12)}, manifest ${declaredInterfaceSha256.slice(0, 12)}`);
+  }
+  // Design 069: the kit's app ABI is the sha256 of the generation's app-0/app-abi.json (the spec pack.ts checks imports against).
+  const appAbiFile = join(kitRoot, "generation/app-0/app-abi.json");
+  if (existsSync(appAbiFile)) {
+    const got = sha256(readFileSync(appAbiFile));
+    if (got !== manifest.abi) bad.push(`generation/app-0/app-abi.json: sha256 ${got.slice(0, 12)}, manifest abi ${manifest.abi.slice(0, 12)}`);
   }
   if (bad.length > 0) {
     const head = bad.slice(0, 6).join("; ");
@@ -1141,6 +1148,8 @@ export async function compile(argv: string[], kitRoot: string = import.meta.dir)
       if (status === "abi_rejected") {
         const changed = Array.isArray(verdict?.changed) ? verdict.changed.join(", ") : "the shared runtime";
         const units = Array.isArray(verdict?.changedUnits) && verdict.changedUnits.length ? ` (units: ${verdict.changedUnits.join(", ")})` : "";
+        if (isString(verdict?.bun))
+          refuse("abi", `the app compiles the shared runtime differently from this generation in: ${changed}${units}, and ${verdict.bun}: run the compile with the Bun the generation was built with`);
         refuse(
           "abi",
           `the app compiles the shared runtime differently from this generation in: ${changed}${units}. The module would change the runtime every app shares, so it is refused; fix the app's use of the shared code`,

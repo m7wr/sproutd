@@ -37,6 +37,7 @@ import {
   SPROUT_APP_VERSION,
   sproutAppAbiHeader,
 } from "../../vendor/toolchain/a21/compile/sprout-app-abi";
+import { APP_ABI_FILE, appAbiExports, appAbiOf, appAbiSpec, buildIdOf, canonicalJson } from "../../vendor/toolchain/a21/compile/app-abi";
 
 const HERE = import.meta.dir;
 const ROOT = resolve(HERE, "../..");
@@ -302,7 +303,35 @@ for (let i = 0; i < meta.length; i++) {
     if (!image.subarray(lo - 16, hi - 16).equals(base_image.subarray(lo - 16, hi - 16))) throw new Error(`app ${i}: common range ${lo}..${hi} differs`);
   }
 }
-const abi = sha(pyJson(common_spec, null, true));
+// Design 069 F1/F2: the app ABI is the hash of what app machine code binds to (vendor/toolchain/a21/compile/app-abi.ts),
+// and the whole common spec above (prelude and runtime units, data, initializer, bases) plus the Bun version is the
+// build id, provenance only. Every variant must export the same table; the common spec check above already implies it.
+const baseManifest = JSON.parse(readText(join(BASE, "manifest.json")));
+if (typeof baseManifest.porffor !== "string" || typeof baseManifest.porfforSeriesSha256 !== "string")
+  throw new Error(`${BASE}/manifest.json lacks porffor/porfforSeriesSha256: the app ABI needs the compiler series identity`);
+const appAbiExportsOf = (i: number) => appAbiExports(meta[i], readFileSync(join(OUT, `app-${i}/metadata.json.bin`)), common_count);
+const exportsTable = appAbiExportsOf(0);
+for (let i = 1; i < meta.length; i++) {
+  if (canonicalJson(appAbiExportsOf(i)) !== canonicalJson(exportsTable)) throw new Error(`app ${i} changes the app ABI export table`);
+}
+const appAbi = appAbiOf(
+  appAbiSpec({
+    interfaceSha256,
+    series: { sha256: baseManifest.porfforSeriesSha256, upstreamCommit: baseManifest.porffor },
+    porfHeader: header,
+    sproutAppAbiHeader: sproutAppAbiHeader(CCP, THUNK_PARAMS),
+    sproutAppVersion: SPROUT_APP_VERSION,
+    layoutContract: SPROUT_APP_LAYOUT_CONTRACT,
+    dynRegs: DYN_REGS,
+    prefix: CCP,
+    thunkParameters: THUNK_PARAMS,
+    exports: exportsTable,
+  }),
+);
+const abi = appAbi.abi;
+writeText(join(OUT, APP_ABI_FILE), appAbi.text);
+const bunVersion = process.versions.bun ?? "none";
+const buildId = buildIdOf(pyJson(common_spec, null, true), bunVersion);
 writeText(join(OUT, "common-abi.json"), pyJson(common_spec, 2));
 // Reconstruct every sparse image before generating C. Empty function names must
 // never turn the name suffix into an invalid range or overwrite common data.
@@ -666,6 +695,8 @@ writeText(
       compactIdle: false,
       abi,
       interfaceSha256,
+      buildId,
+      bunVersion,
       layoutContract: SPROUT_APP_LAYOUT_CONTRACT,
       commonFunctionCount: common_count,
       appFunctionCounts: meta.map((m) => m.funcs.length - common_count),

@@ -75,7 +75,7 @@ async function compile(): Promise<number> {
     const tail = (errors.length ? [...named, ...errors.filter((l) => !named.includes(l))] : lines).slice(0, 4);
     // A timeout is load, not the program: its own status and a reason, so nothing downstream mistakes it for a compiler error.
     const reason = row.status === "compile_timeout" && typeof row.reason === "string" ? row.reason : undefined;
-    console.log(JSON.stringify({ status: row.status, reason, changed: row.changed, units: row.changedUnits, globals: row.changedGlobals, compiler: reason ? [reason] : tail, log }, null, 2));
+    console.log(JSON.stringify({ status: row.status, reason, changed: row.changed, units: row.changedUnits, globals: row.changedGlobals, bun: row.bunMismatch, compiler: reason ? [reason] : tail, log }, null, 2));
     cleanup.pop();  // keep the compile output for diagnosis
     return 1;
   }

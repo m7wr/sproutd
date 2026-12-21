@@ -14,13 +14,17 @@ const sha = (s: string) => createHash("sha256").update(s).digest("hex");
 
 const interfaceText = '{"format": 1}\n';
 const interfaceSha256 = sha(interfaceText);
+// The app ABI is the sha256 of app-0/app-abi.json (design 069).
+const appAbiText = '{"format":1}\n';
+const APP_ABI = sha(appAbiText);
 
 function generation(provider: "open" | "hardened", extra: Record<string, unknown> = {}) {
   const gen = join(dir, provider + (extra.buildId === undefined ? "" : `-${String(extra.buildId).slice(0, 4)}`));
   mkdirSync(join(gen, "native-host"), { recursive: true });
   mkdirSync(join(gen, "app-0"), { recursive: true });
-  writeFileSync(join(gen, "manifest.json"), JSON.stringify({ abi: "a".repeat(64), interfaceSha256, provider, ...extra }));
+  writeFileSync(join(gen, "manifest.json"), JSON.stringify({ abi: APP_ABI, interfaceSha256, provider, ...extra }));
   writeFileSync(join(gen, "app-0/interface.json"), interfaceText);
+  writeFileSync(join(gen, "app-0/app-abi.json"), appAbiText);
   for (const f of ["module-a.so", "libsprout-native.so"]) writeFileSync(join(gen, "native-host", f), f);
   writeFileSync(join(gen, "native-host/native-host"), `host-${provider}`);
   return gen;
@@ -30,7 +34,7 @@ const expectedFile = join(dir, "expected.json");
 writeFileSync(
   expectedFile,
   JSON.stringify({
-    generation: { abi: "a".repeat(64), "module-a.so": sha("module-a.so"), "libsprout-native.so": sha("libsprout-native.so"), "native-host": sha("host-hardened") },
+    generation: { abi: APP_ABI, "module-a.so": sha("module-a.so"), "libsprout-native.so": sha("libsprout-native.so"), "native-host": sha("host-hardened") },
     "native-host-open": sha("host-open"),
   }),
 );
@@ -53,7 +57,7 @@ test("buildId and layoutContract are provenance: carried when present, ignored b
   const buildA = "1".repeat(64);
   const buildB = "2".repeat(64);
   const gen = generation("hardened", { buildId: buildA, layoutContract: 2 });
-  expect(generationProvenance(gen)).toEqual({ abi: "a".repeat(64), buildId: buildA, layoutContract: 2 });
+  expect(generationProvenance(gen)).toEqual({ abi: APP_ABI, buildId: buildA, layoutContract: 2 });
   // The old expected file (abi + binaries only) still matches; the provenance fields are not checked against it.
   const result = generationDigests(gen, expectedFile);
   expect(result.matchesExpected).toBe(true);
@@ -63,7 +67,7 @@ test("buildId and layoutContract are provenance: carried when present, ignored b
   expect(generationDigests(generation("hardened", { buildId: buildB }), expectedFile).matchesExpected).toBe(true);
   // Once the expected file pins buildId, a different one is refused (provenance is reviewed at the freeze).
   const pinned = join(dir, "expected-pinned.json");
-  writeFileSync(pinned, JSON.stringify({ generation: { abi: "a".repeat(64), buildId: buildA, "module-a.so": sha("module-a.so"), "libsprout-native.so": sha("libsprout-native.so"), "native-host": sha("host-hardened") } }));
+  writeFileSync(pinned, JSON.stringify({ generation: { abi: APP_ABI, buildId: buildA, "module-a.so": sha("module-a.so"), "libsprout-native.so": sha("libsprout-native.so"), "native-host": sha("host-hardened") } }));
   expect(generationDigests(gen, pinned).matchesExpected).toBe(true);
   expect(() => generationDigests(generation("hardened", { buildId: buildB }), pinned)).toThrow(/buildId: built 222222222222, expected 111111111111/);
 });
@@ -104,6 +108,12 @@ test("the interface file and manifest interfaceSha256 must agree", () => {
   const gen = generation("hardened");
   writeFileSync(join(gen, "app-0/interface.json"), '{"format": 1, "changed": true}\n');
   expect(() => generationDigests(gen, expectedFile)).toThrow(/interface\.json sha256 .* differs from manifest\.json interfaceSha256/);
-  writeFileSync(join(gen, "manifest.json"), JSON.stringify({ abi: "a".repeat(64), provider: "hardened" }));
+  writeFileSync(join(gen, "manifest.json"), JSON.stringify({ abi: APP_ABI, provider: "hardened" }));
   expect(() => generationDigests(gen, expectedFile)).toThrow(/has no interfaceSha256/);
+});
+
+test("a generation whose app-0/app-abi.json is not its manifest abi is refused", () => {
+  const gen = generation("open");
+  writeFileSync(join(gen, "app-0/app-abi.json"), '{"format":2}\n');
+  expect(() => generationDigests(gen, expectedFile)).toThrow(/app-abi\.json sha256 .* is not the manifest abi/);
 });

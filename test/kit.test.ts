@@ -11,6 +11,7 @@ import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PORFFOR_PACKAGES_COMMIT } from "../build/deps";
+import { SPROUT_APP_LAYOUT_CONTRACT } from "../vendor/toolchain/a21/compile/sprout-app-abi";
 import { FORBIDDEN, RUNTIME_WRAP, expectedFileFor, kitName, pack, generationFile, generationFiles, buildPathsIn, normaliseBuildDetail } from "../build/kit";
 import {
   CompileRefusal,
@@ -37,6 +38,9 @@ import {
 
 const scratch = () => mkdtempSync(join(tmpdir(), "sproutd-kit-test-"));
 const sha256 = (bytes: Uint8Array | string) => createHash("sha256").update(bytes).digest("hex");
+// A generation's app ABI is the sha256 of its app-0/app-abi.json (design 069): the fixtures carry a small stand-in.
+const APP_ABI_TEXT = '{"format":1}\n';
+const APP_ABI = sha256(APP_ABI_TEXT);
 
 function write(path: string, body: string) {
   mkdirSync(join(path, ".."), { recursive: true });
@@ -465,7 +469,8 @@ describe("the kit checks its own files", () => {
     write(join(root, "compile"), "#!/usr/bin/env bun\n");
     write(join(root, "build/a21/compile-app.ts"), "export {};\n");
     write(join(root, "generation/app-0/interface.json"), '{"format":1}\n');
-    write(join(root, "generation/manifest.json"), JSON.stringify({ abi: "a".repeat(64), interfaceSha256: sha256(readFileSync(join(root, "generation/app-0/interface.json"))) }) + "\n");
+    write(join(root, "generation/app-0/app-abi.json"), APP_ABI_TEXT);
+    write(join(root, "generation/manifest.json"), JSON.stringify({ abi: APP_ABI, interfaceSha256: sha256(readFileSync(join(root, "generation/app-0/interface.json"))) }) + "\n");
     write(join(root, "generation/app-0/shared-prelude.js"), "// prelude\n");
     write(join(root, "runtime/wrap.ts"), "export function wrapNativeFetchHandler() { return \"\"; }\n");
     write(join(root, "runtime/bundle.ts"), "export async function bundleHandler() { return { code: \"\" }; }\n");
@@ -473,10 +478,10 @@ describe("the kit checks its own files", () => {
     write(join(root, "runtime/node-shims.ts"), "export const NODE_SHIMS = {};\n");
     write(join(root, "runtime/PROVENANCE.md"), "runtime\n");
     const files: Record<string, string> = {};
-    for (const rel of ["compile", "runtime/wrap.ts", "runtime/bundle.ts", "runtime/node-shims.ts", "runtime/compat.ts", "runtime/PROVENANCE.md", "build/a21/compile-app.ts", "generation/manifest.json", "generation/app-0/interface.json", "generation/app-0/shared-prelude.js"]) files[rel] = sha256(readFileSync(join(root, rel)));
+    for (const rel of ["compile", "runtime/wrap.ts", "runtime/bundle.ts", "runtime/node-shims.ts", "runtime/compat.ts", "runtime/PROVENANCE.md", "build/a21/compile-app.ts", "generation/manifest.json", "generation/app-0/interface.json", "generation/app-0/app-abi.json", "generation/app-0/shared-prelude.js"]) files[rel] = sha256(readFileSync(join(root, rel)));
     write(
       join(root, "manifest.json"),
-      JSON.stringify({ version: "2026.12.22", abi: "a".repeat(64), interfaceSha256: files["generation/app-0/interface.json"], generationDigests: { abi: "a".repeat(64) }, runtime: "bun>=1.3", hostTargets: ["linux-x64"], files }),
+      JSON.stringify({ version: "2026.12.22", abi: APP_ABI, interfaceSha256: files["generation/app-0/interface.json"], generationDigests: { abi: APP_ABI }, runtime: "bun>=1.3", hostTargets: ["linux-x64"], files }),
     );
     return root;
   }
@@ -520,7 +525,7 @@ describe("the kit checks its own files", () => {
     expect(refusal(() => checkKit(root)).refusals[0]!.reason).toMatch(/generation\/manifest\.json is for app abi bbbbbbbb/);
     const r2 = fakeKit();
     const m2 = JSON.parse(readFileSync(join(r2, "manifest.json"), "utf8"));
-    const gen = '{"abi":"' + "a".repeat(64) + '","buildId":"' + "d".repeat(64) + '"}\n';
+    const gen = '{"abi":"' + APP_ABI + '","buildId":"' + "d".repeat(64) + '"}\n';
     write(join(r2, "generation/manifest.json"), gen);
     m2.files["generation/manifest.json"] = sha256(gen);
     write(join(r2, "manifest.json"), JSON.stringify({ ...m2, buildId: "b".repeat(64) }));
@@ -591,6 +596,27 @@ describe("the kit checks its own files", () => {
     expect(error.refusals[0]!.field).toBe("kit");
     expect(error.refusals[0]!.reason).toMatch(/generation\/app-0\/interface\.json/);
   });
+
+  test("a kit whose app-abi.json is not its app ABI is refused, even when the file list was rewritten to match", () => {
+    const root = fakeKit();
+    const edited = '{"format":1,"changed":true}\n';
+    write(join(root, "generation/app-0/app-abi.json"), edited);
+    const m = JSON.parse(readFileSync(join(root, "manifest.json"), "utf8"));
+    m.files["generation/app-0/app-abi.json"] = sha256(edited);
+    write(join(root, "manifest.json"), JSON.stringify(m));
+    expect(refusal(() => checkKit(root)).refusals[0]!.reason).toMatch(/generation\/app-0\/app-abi\.json: sha256 .*, manifest abi/);
+  });
+
+  test("the generation manifest the template writes (design 069 fields) passes checkKit", () => {
+    const root = fakeKit();
+    const gen = JSON.parse(readFileSync(join(root, "generation/manifest.json"), "utf8"));
+    const buildId = "e".repeat(64);
+    write(join(root, "generation/manifest.json"), JSON.stringify({ ...gen, buildId, bunVersion: "1.5.0", layoutContract: SPROUT_APP_LAYOUT_CONTRACT }) + "\n");
+    const m = JSON.parse(readFileSync(join(root, "manifest.json"), "utf8"));
+    m.files["generation/manifest.json"] = sha256(readFileSync(join(root, "generation/manifest.json")));
+    write(join(root, "manifest.json"), JSON.stringify({ ...m, buildId, layoutContract: SPROUT_APP_LAYOUT_CONTRACT }));
+    expect(checkKit(root)).toMatchObject({ abi: APP_ABI, buildId, layoutContract: SPROUT_APP_LAYOUT_CONTRACT });
+  });
 });
 
 describe("the packer's file set", () => {
@@ -600,6 +626,7 @@ describe("the packer's file set", () => {
     for (const rel of [
       "manifest.json",
       "app-0/interface.json",
+      "app-0/app-abi.json",
       "app-0/metadata.json",
       "app-0/metadata.json.bin",
       "app-0/worker.js",
@@ -624,6 +651,7 @@ describe("the packer's file set", () => {
   test("the generation's compile set is carried, the daemon and the rest are not", () => {
     const files = generationFiles(fakeGeneration());
     expect(files).toContain("app-0/interface.json");
+    expect(files).toContain("app-0/app-abi.json");
     expect(files).toContain("app-0/metadata.json.bin");
     expect(files).toContain("app-0/c/porf.h");
     expect(files).toContain("compiler/compiler/render.js");
@@ -704,7 +732,8 @@ describe("the compile's exit codes", () => {
     writeFileSync(join(root, "compile"), source);
     write(join(root, "build/a21/compile-app.ts"), "export {};\n");
     write(join(root, "generation/app-0/interface.json"), '{"format":1}\n');
-    write(join(root, "generation/manifest.json"), JSON.stringify({ abi: "a".repeat(64), interfaceSha256: sha256(readFileSync(join(root, "generation/app-0/interface.json"))) }) + "\n");
+    write(join(root, "generation/app-0/app-abi.json"), APP_ABI_TEXT);
+    write(join(root, "generation/manifest.json"), JSON.stringify({ abi: APP_ABI, interfaceSha256: sha256(readFileSync(join(root, "generation/app-0/interface.json"))) }) + "\n");
     write(join(root, "generation/app-0/shared-prelude.js"), "// prelude\n");
     write(join(root, "runtime/wrap.ts"), "export function wrapNativeFetchHandler() { return \"\"; }\n");
     write(join(root, "runtime/bundle.ts"), "export async function bundleHandler() { return { code: \"\" }; }\n");
@@ -713,11 +742,11 @@ describe("the compile's exit codes", () => {
     write(join(root, "runtime/PROVENANCE.md"), "runtime\n");
     write(join(root, "bearssl/bearssl-1234567.tar.gz"), "not really an archive\n");
     const files: Record<string, string> = {};
-    for (const rel of ["compile", "runtime/wrap.ts", "runtime/bundle.ts", "runtime/node-shims.ts", "runtime/compat.ts", "runtime/PROVENANCE.md", "build/a21/compile-app.ts", "generation/manifest.json", "generation/app-0/interface.json", "generation/app-0/shared-prelude.js", "bearssl/bearssl-1234567.tar.gz"])
+    for (const rel of ["compile", "runtime/wrap.ts", "runtime/bundle.ts", "runtime/node-shims.ts", "runtime/compat.ts", "runtime/PROVENANCE.md", "build/a21/compile-app.ts", "generation/manifest.json", "generation/app-0/interface.json", "generation/app-0/app-abi.json", "generation/app-0/shared-prelude.js", "bearssl/bearssl-1234567.tar.gz"])
       files[rel] = sha256(readFileSync(join(root, rel)));
     write(
       join(root, "manifest.json"),
-      JSON.stringify({ version: "2026.12.22", abi: "a".repeat(64), interfaceSha256: files["generation/app-0/interface.json"], generationDigests: { abi: "a".repeat(64) }, runtime: "bun>=1.3", hostTargets: ["linux-x64"], files }),
+      JSON.stringify({ version: "2026.12.22", abi: APP_ABI, interfaceSha256: files["generation/app-0/interface.json"], generationDigests: { abi: APP_ABI }, runtime: "bun>=1.3", hostTargets: ["linux-x64"], files }),
     );
     return root;
   }

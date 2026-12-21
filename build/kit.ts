@@ -350,6 +350,7 @@ export function kitName(version: string, arch: "x86_64" | "aarch64" = TARGET_ARC
 export const GENERATION_REQUIRED = [
   "manifest.json",
   "app-0/interface.json",
+  "app-0/app-abi.json",
   "app-0/metadata.json",
   "app-0/metadata.json.bin",
   "app-0/worker.js",
@@ -480,6 +481,11 @@ export function generationDigests(generation: string, expectedFile = expectedFil
   if (interfaceSha256 !== declaredInterfaceSha256) {
     throw new Error(`${generation}/app-0/interface.json sha256 ${interfaceSha256.slice(0, 12)} differs from manifest.json interfaceSha256 ${declaredInterfaceSha256.slice(0, 12)}`);
   }
+  // Design 069: the app ABI is the sha256 of app-0/app-abi.json (its spec and export table, which pack.ts checks imports against).
+  const appAbiFile = join(generation, "app-0/app-abi.json");
+  if (!existsSync(appAbiFile)) throw new Error(`${generation} has no app-0/app-abi.json (069 app ABI spec)`);
+  const appAbiSha256 = sha256(readFileSync(appAbiFile));
+  if (appAbiSha256 !== provenance.abi) throw new Error(`${generation}/app-0/app-abi.json sha256 ${appAbiSha256.slice(0, 12)} is not the manifest abi ${provenance.abi.slice(0, 12)}`);
   const got: Record<string, string | number> = { abi: provenance.abi, interfaceSha256 };
   if (provenance.buildId !== undefined) got.buildId = provenance.buildId;
   if (provenance.layoutContract !== undefined) got.layoutContract = provenance.layoutContract;
