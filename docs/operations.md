@@ -36,7 +36,7 @@ time limit are below.
 - **`outcome`** uses wrangler tail's names where they mean the same thing: `ok` (the worker
   answered, any status), `exception` (500 from an uncaught error), `exceededCpu`,
   `exceededWallTime`, `canceled` (the client went away). sproutd's own refusals are
-  `rateLimited`, `suspended`, `unavailable`, `queueFull` and, for a storage request the daemon refuses, `notOwner` and `storageNotServed` (`stats` counts those two under `unavailable`).
+  `rateLimited`, `suspended`, `unavailable`, `queueFull` and, for an app with storage shards, `notOwner` (this host cannot serve the app's shard right now) and `storageNotServed` (`stats` counts those two under `unavailable`).
 - **Console lines are not tied to requests.** Up to 8 requests interleave in one worker, and
   the worker writes its own fd, so the host can't tell which request logged a line.
   wrangler groups `logs[]` per event. Doing that would need the runtime to tag console
