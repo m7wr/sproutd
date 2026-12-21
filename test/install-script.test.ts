@@ -290,6 +290,16 @@ describe("which release: the latest final one, looked up when the script runs", 
     expect(text).not.toMatch(/^[A-Z_]*VERSION=20\d\d\./m);
   });
 
+  // --use-system-bun is an option of `sproutd serve` and `sproutd build`, not of this script (it dies on an unknown option), and the Bun version it needs is
+  // scripts/sproutd's BUN_MIN, which sproutd names itself: the serve-only hint points at the right command and copies no version number.
+  test("the serve-only hint names the sproutd command that takes --use-system-bun, and no Bun version", () => {
+    const text = readFileSync(script, "utf8");
+    const hint = text.split("\n").filter((l) => /^\s*say .*--use-system-bun/.test(l));
+    expect(hint.length).toBeGreaterThan(0);
+    expect(hint.join("\n")).toContain("sproutd serve --use-system-bun");
+    expect(hint.join("\n")).not.toMatch(/BUN_VERSION|\d+\.\d+/);
+  });
+
   onLinux("with no version it installs the newest final release the redirect names, and never calls the API", async () => {
     const gh = withReleases(["2026.12.10", "2026.12.10.2"], { web: "2026.12.10.2", api: 500 });
     try {
@@ -491,7 +501,7 @@ describe("which release: the latest final one, looked up when the script runs", 
 // The website serves a byte-for-byte copy of this script (sproutboat/site, web/public/sproutd/install.sh). Its test pins the same hash.
 // Change this script and this test fails until the hash below is the new one: that is the reminder to copy the script to the site.
 test("the script's hash is the one the website's copy is pinned to", () => {
-  const SITE_COPY_SHA256 = "308ac1160420bce765086898c6e1ef9ee0a61a9410b408f6435fec1d29e220fd";
+  const SITE_COPY_SHA256 = "cd9d51f0bd0bb0a35029ed9786bc6dd777d30ca11bce27b1cbb1cdbbd7502001";
   const got = createHash("sha256").update(readFileSync(script)).digest("hex");
   expect(
     got,
