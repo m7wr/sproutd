@@ -20,6 +20,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ent
 
 ## [Unreleased]
 
+### Fixed
+
+- Two compiles that use one empty `--cache` folder for the first time at the same time no longer fail with `tar: Error exit delayed from previous errors`. The kit unpacks each pinned archive into a staging folder of its own and renames the finished tree into place (the second compile uses the first one's tree), and the archive copies and downloads that fill the cache use a temporary name of their own too. This is a kit fix only: the host and the generation are unchanged.
+
 ## [2026.12.18] - 2026-12-18
 
 ### Added

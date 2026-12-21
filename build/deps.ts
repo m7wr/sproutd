@@ -2,7 +2,7 @@
 // and verified by SHA-256. Extracted trees are never patched in place: the build copies
 // them first. An archive already on disk (the sproutboat CLI cache, the toolchain's
 // vendored patched Porffor tarball) is reused when its digest matches, so builds work offline.
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
@@ -261,25 +261,50 @@ async function archive(name: string, pin: { url?: string | string[]; sha256: str
   if (!bytes) throw new Error(`${name}: no bytes`);
   const digest = sha256(bytes);
   if (digest !== pin.sha256) throw new Error(`${name}: sha256 ${digest}, pinned ${pin.sha256}`);
-  writeFileSync(path + ".tmp", bytes);
-  renameSync(path + ".tmp", path);
+  // A temporary name of its own: two compiles filling one cache must not write, or rename, the same partial file.
+  const partial = `${path}.tmp-${process.pid}-${randomBytes(4).toString("hex")}`;
+  try {
+    writeFileSync(partial, bytes);
+    renameSync(partial, path);
+  } finally {
+    rmSync(partial, { force: true });
+  }
   return path;
 }
 
-// Extract into DEST atomically; ROOT_IN_ARCHIVE is the archive's single top directory.
-function extract(file: string, dest: string, rootInArchive: string) {
+// Extract into DEST atomically; ROOT_IN_ARCHIVE is the archive's single top directory. Two compiles that share a cache
+// may both come here for the first time, so each unpacks into a staging folder of its own, marks the tree complete
+// inside it, and renames the whole tree into place: DEST either is not there or is finished. The one that loses the
+// rename finds the other's finished tree and uses it.
+export function extract(file: string, dest: string, rootInArchive: string) {
   if (existsSync(join(dest, ".complete"))) return dest;
-  const stage = dest + ".stage";
-  rmSync(stage, { recursive: true, force: true });
-  mkdirSync(stage, { recursive: true });
-  const command = file.endsWith(".zip") ? ["unzip", "-q", file, "-d", stage] : ["tar", "xf", file, "-C", stage];
-  const run = Bun.spawnSync(command);
-  if (run.exitCode !== 0) throw new Error(`extract ${file}: ${run.stderr.toString()}`);
-  rmSync(dest, { recursive: true, force: true });
-  renameSync(join(stage, rootInArchive), dest);
-  rmSync(stage, { recursive: true, force: true });
-  writeFileSync(join(dest, ".complete"), "");
-  return dest;
+  const stage = `${dest}.stage-${process.pid}-${randomBytes(4).toString("hex")}`;
+  try {
+    mkdirSync(stage, { recursive: true });
+    const command = file.endsWith(".zip") ? ["unzip", "-q", file, "-d", stage] : ["tar", "xf", file, "-C", stage];
+    const run = Bun.spawnSync(command);
+    if (run.exitCode !== 0) throw new Error(`extract ${file}: ${run.stderr.toString()}`);
+    const tree = join(stage, rootInArchive);
+    writeFileSync(join(tree, ".complete"), "");
+    for (let attempt = 1; ; attempt++) {
+      try {
+        renameSync(tree, dest);
+        return dest;
+      } catch (error) {
+        if (existsSync(join(dest, ".complete"))) return dest;
+        // DEST is there without the marker: what an earlier version left after a crash. Move it into the staging folder
+        // (removed below) and try again; give up if it keeps failing.
+        if (attempt >= 3) throw error;
+        try {
+          renameSync(dest, join(stage, "stale"));
+        } catch {
+          // Gone already (another process moved it) or not movable: the next rename says which.
+        }
+      }
+    }
+  } finally {
+    rmSync(stage, { recursive: true, force: true });
+  }
 }
 
 /**

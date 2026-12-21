@@ -2,7 +2,10 @@
 // take before it gives up with a message. Cheap: no outside network, and the timeout case talks
 // only to a loopback server that never answers.
 import { expect, test } from "bun:test";
-import { downloadAttempts, downloadPinnedArchive, downloadTimeoutMs, zigDownloadUrl, zigDownloadUrls } from "../build/deps";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { downloadAttempts, downloadPinnedArchive, downloadTimeoutMs, extract, zigDownloadUrl, zigDownloadUrls } from "../build/deps";
 
 test("Zig downloads from ziglang.org by default", () => {
   expect(zigDownloadUrl("zig-x86_64-linux-0.16.0", undefined)).toBe(
@@ -215,5 +218,70 @@ test("when every fallback URL fails, the error lists the sources tried", async (
     );
   } finally {
     server.stop(true);
+  }
+});
+
+// Two compiles that use one empty cache folder for the first time unpack the same archive at the same time. The
+// unpack must give both of them the finished tree, and neither may fail or see half of it. Each child below is a
+// separate process (as two compiles are) and they start together.
+test("two processes unpacking one archive into one folder at once both get the finished tree", async () => {
+  const work = mkdtempSync(join(tmpdir(), "sproutd-extract-"));
+  try {
+    const src = join(work, "src", "pkg-1.0");
+    for (let dir = 0; dir < 60; dir++) {
+      mkdirSync(join(src, `d${dir}`), { recursive: true });
+      for (let file = 0; file < 60; file++) writeFileSync(join(src, `d${dir}`, `f${file}.txt`), `file ${dir}/${file}\n`);
+    }
+    const archive = join(work, "pkg-1.0.tar.gz");
+    const made = Bun.spawnSync(["tar", "-czf", archive, "-C", join(work, "src"), "pkg-1.0"]);
+    expect(made.exitCode).toBe(0);
+
+    const child = `
+      const { extract } = await import(${JSON.stringify(join(import.meta.dir, "../build/deps.ts"))});
+      while (Date.now() < Number(process.env.GO)) await Bun.sleep(1);
+      const dest = extract(process.env.ARCHIVE, process.env.DEST, "pkg-1.0");
+      console.log(dest);
+    `;
+    for (let round = 0; round < 3; round++) {
+      const dest = join(work, `cache-${round}`, "pkg");
+      mkdirSync(join(work, `cache-${round}`), { recursive: true });
+      const env = { ...process.env, ARCHIVE: archive, DEST: dest, GO: String(Date.now() + 1200) };
+      const runs = [0, 1].map(() => Bun.spawn([process.execPath, "-e", child], { env, stdout: "pipe", stderr: "pipe" }));
+      const results = await Promise.all(
+        runs.map(async (run) => ({ code: await run.exited, out: await new Response(run.stdout).text(), err: await new Response(run.stderr).text() })),
+      );
+      for (const result of results) {
+        expect(result.err).toBe("");
+        expect(result.code).toBe(0);
+        expect(result.out.trim()).toBe(dest);
+      }
+      // The tree is whole, marked complete, and no staging folder is left behind.
+      expect(existsSync(join(dest, ".complete"))).toBe(true);
+      expect(existsSync(join(dest, "d59", "f59.txt"))).toBe(true);
+      expect(readdirSync(dest).length).toBe(61);
+      expect(readdirSync(join(work, `cache-${round}`))).toEqual(["pkg"]);
+    }
+  } finally {
+    rmSync(work, { recursive: true, force: true });
+  }
+}, 60_000);
+
+test("an unpack finds a folder an earlier version left without its marker and replaces it", () => {
+  const work = mkdtempSync(join(tmpdir(), "sproutd-extract-"));
+  try {
+    mkdirSync(join(work, "src", "pkg-1.0"), { recursive: true });
+    writeFileSync(join(work, "src", "pkg-1.0", "whole.txt"), "whole\n");
+    const archive = join(work, "pkg-1.0.tar.gz");
+    expect(Bun.spawnSync(["tar", "-czf", archive, "-C", join(work, "src"), "pkg-1.0"]).exitCode).toBe(0);
+    const dest = join(work, "cache", "pkg");
+    mkdirSync(dest, { recursive: true });
+    writeFileSync(join(dest, "half.txt"), "half\n");
+    expect(extract(archive, dest, "pkg-1.0")).toBe(dest);
+    expect(readdirSync(dest).sort()).toEqual([".complete", "whole.txt"]);
+    expect(readdirSync(join(work, "cache"))).toEqual(["pkg"]);
+    // A second call finds the finished tree and leaves it alone.
+    expect(extract(archive, dest, "pkg-1.0")).toBe(dest);
+  } finally {
+    rmSync(work, { recursive: true, force: true });
   }
 });

@@ -28,7 +28,7 @@
  * "target": Linux x86-64, or aarch64 in the arm64 kit) whichever host runs it, so one
  * tarball per target serves every deploy machine. docs/kit.md has the rest.
  */
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import {
   copyFileSync,
   existsSync,
@@ -179,7 +179,15 @@ export function seedBearssl(kitRoot: string, cacheRoot: string): void {
   mkdirSync(join(cacheRoot, "archives"), { recursive: true });
   for (const name of archives) {
     const dest = join(cacheRoot, "archives", name);
-    if (!existsSync(dest)) copyFileSync(join(dir, name), dest);
+    if (existsSync(dest)) continue;
+    // Copied under a name of its own and renamed into place: two compiles sharing this cache must not read a half-written archive.
+    const partial = `${dest}.tmp-${process.pid}-${randomBytes(4).toString("hex")}`;
+    try {
+      copyFileSync(join(dir, name), partial);
+      renameSync(partial, dest);
+    } finally {
+      rmSync(partial, { force: true });
+    }
   }
 }
 
