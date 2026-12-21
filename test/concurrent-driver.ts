@@ -1,7 +1,7 @@
 // Copy of sproutboat-packages packages/runtime/test/concurrent-driver.ts (the standalone test uses the same driver). Keep them equal.
 import assert from "node:assert/strict";
 
-// Drives test/fixtures/concurrent-app.js with many interleaved requests and checks that every
+// Drives test/fixtures/concurrent-app with many interleaved requests and checks that every
 // reply holds only its own request's values. Used by native-concurrent-requests.ts (a standalone
 // binary) and by sproutd's smoke (a worker serving up to 8 requests at once).
 

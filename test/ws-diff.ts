@@ -1,5 +1,5 @@
 // B19 differential: WebSockets and streamed request bodies, against workerd or sproutd.
-//   bun test/ws-diff.ts run PORT HOST OUT.json     run every case against test/fixtures/ws-app.js served
+//   bun test/ws-diff.ts run PORT HOST OUT.json     run every case against test/fixtures/ws-app served
 //                                                  at 127.0.0.1:PORT with Host HOST; answers to OUT.json
 //   bun test/ws-diff.ts compare REF.json GOT.json  a line per case, then a JSON summary
 //

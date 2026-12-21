@@ -1,4 +1,4 @@
-// sproutd alpha 21 anchor (hand-written part; build/a21/anchor-generated.js is the generated part).
+// sproutd alpha 21 anchor (hand-written part; anchor-generated.js, written into the base output directory by build/a21/base.ts, is the generated part).
 // Never called. It references every builtin, runtime global, node:* export and web API member the
 // shared template must contain, so the common ABI stops depending on what an app happens to use
 // (porffor-alpha21-gates.md section 2: the inv8 anchor). Appended to the worker prelude by

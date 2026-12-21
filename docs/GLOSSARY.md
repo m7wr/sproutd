@@ -89,7 +89,7 @@ not treated as authority.
 - **egress**: an app's outbound network traffic. A worker never opens its own sockets: the
   frontend resolves the name, refuses private and host addresses (and port 25), connects,
   and passes the open socket to the worker (`A3`, `src/egress-limit.h`,
-  `inputs/egress-policy.h`). A service binding is the same handoff between two apps.
+  `inputs/transport.js.txt`). A service binding is the same handoff between two apps.
 
 - **admission**: two related checks:
   1. **Host admission**: the frontend refusing a request or a background delivery when the
@@ -268,7 +268,7 @@ private; a few codes are only ever a pointer, and are marked so.
 | **A5** | Cloudflare-examples admission tier (see above) | the qualification run, `PARITY.md` |
 | **A7** | Density target: keep at least 2× workerd's apps per GiB | `PARITY.md` |
 | **A12** | One per-app trigger/edge token pair, made per slot, never one pair per daemon | `src/native-host.cpp`, `docs/operations.md`, `test/fork-server-test.cpp` |
-| **B2** (roadmap) | The admin socket: deploy, replace, remove and route apps live; also the first storage-gate review finding above | `test/admin-smoke.py` |
+| **B2** (roadmap) | The admin socket: deploy, replace, remove and route apps live; also the first storage-gate review finding above | `test/admin-smoke.ts` |
 | **B3** | Bindings on the async path (one of the B3–B5 bindings items in issue #1); a comment also cites B3 for delivering secrets over the IPC socket | `docs/bindings.md`, `PARITY.md`, `src/native-host.cpp` |
 | **B4** | Storage bindings: D1, KV, R2 | `docs/bindings.md`, `PARITY.md` |
 | **B5** | Service bindings and RPC between apps on one host | `docs/bindings.md`, `test/service-smoke.ts` |

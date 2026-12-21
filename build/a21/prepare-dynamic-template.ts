@@ -5,7 +5,7 @@
 //
 // BASE is build/a21/base.ts's output. COUNT template variants (3 by default) of the pinned app are
 // compiled against the composed worker prelude plus the anchors (build/a21/anchor.js and the
-// generated build/a21/anchor-generated.js by default); every common byte, symbol, signature and
+// generated anchor-generated.js in BASE by default); every common byte, symbol, signature and
 // static region must agree, or the run stops. The first variant's output becomes the runtime
 // (OUT/a, OUT/b): porf_main.c keeps the common tables, chains the dispatch switches to a
 // registered app module, and gets the fork-template API (sprout_template_v1) and the worker

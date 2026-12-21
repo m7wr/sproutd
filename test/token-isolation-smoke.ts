@@ -4,7 +4,7 @@
 // as the real runtime does and answers whether a pair it is shown is its own. Checked: two apps hold different pairs (and none is shared
 // across six); an app's pair is stable across its reaped and respawned workers and across a redeploy; an app removed and deployed again gets a
 // new pair; a worker refuses another app's pair and accepts its own. Tokens are compared in memory and never printed. The frontend's use of the
-// right token (triggers carry the app's own, a service call the callee's) is checked by trigger-smoke.py, b22-smoke.ts and the service smoke.
+// right token (triggers carry the app's own, a service call the callee's) is checked by trigger-smoke.ts, b22-smoke.ts and the service smoke.
 import { check, cleanup, finish, scratchDir, sleep, startDaemon } from "./smoke-host";
 
 const [hostBin, module] = process.argv.slice(2);

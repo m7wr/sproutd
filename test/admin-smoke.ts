@@ -2,7 +2,7 @@
 /**
  * Admin socket (B2) smoke: PAYLOAD PROBE.so. Linux, cgroup v2, systemd --user.
  *
- * PAYLOAD is a bench-distinct.py output (native/, programs.json); PROBE.so a hostile
+ * PAYLOAD is a bench-distinct.ts output (native/, programs.json); PROBE.so a hostile
  * native module (a host-only fixture that is not in this repository), which must never load. Runs `native-host serve` with
  * reaping and an admin socket, then deploys, replaces, removes and routes apps live.
  */

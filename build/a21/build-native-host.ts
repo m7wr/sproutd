@@ -161,7 +161,7 @@ if(existsSync(join(fixtures,"quota-module.c")))
 else skipped("proof/quota-module.so");
 // A stand-in runtime whose requests are CPU-bound, I/O-bound or fatal, and which says which worker answered: copies of a busy app (design 048, test/app-copies-smoke.ts).
 await run([zig,"cc","-target",target,"-shared","-fPIC","-s","-I",srcDir,join(fixtures,"copies-module.c"),"-o",join(out,"proof","copies-module.so")]);
-// A stand-in runtime that speaks the trigger protocol (B22, test/trigger-smoke.py).
+// A stand-in runtime that speaks the trigger protocol (B22, test/trigger-smoke.ts).
 await run([zig,"cc","-target",target,"-shared","-fPIC","-s","-I",srcDir,join(fixtures,"trigger-module.c"),"-o",join(out,"proof","trigger-module.so")]);
 // A3: a stand-in runtime that asks the frontend for outbound connections (test/egress-limits-smoke.ts).
 await run([zig,"cc","-target",target,"-shared","-fPIC","-s","-I",srcDir,join(fixtures,"egress-module.c"),"-o",join(out,"proof","egress-module.so")]);

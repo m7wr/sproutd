@@ -75,7 +75,7 @@ try {
     const name = exampleName(family);
     const check = EXAMPLES[name];
     if (!check) {
-      // Generated density programs ride along unchecked; bench-distinct.py measures them.
+      // Generated density programs ride along unchecked; bench-distinct.ts measures them.
       if (!family.startsWith("mix")) rows.push({ slot, family, check: "(no smoke check)", ok: true });
       continue;
     }
