@@ -24,4 +24,18 @@ const walk=(dir:string)=>{for(const e of fs.readdirSync(dir,{withFileTypes:true}
   for(const y of src.matchAll(/^\s*(?:static\s+|async\s+|get\s+|set\s+|\*\s*)*([A-Za-z_$][\w$]*)\s*[(:]/gm))demand.add(y[1]);}}};
 walk(root);
 for(const k of ['if','for','while','switch','return','catch','function','constructor','const','let','var','else','case','default','new','typeof','await','async','static','get','set','class','throw','try','do','in','of','import','export','from','yield','delete','void','this','super','null','true','false','undefined','prototype','__proto__','length'])demand.delete(k);
+// The tree shaker keeps a runtime object or class member, or an `x.y = ...` setup statement, only once some program names its key, and every
+// app is compiled in one program with the shared runtime. So a key left out of this list lets an app that names it switch on runtime code
+// the generation dropped, and the admission check then refuses the app. The line patterns above miss shorthand properties
+// (`{ setTimeout, scheduler }`) and every key after the first on a line (`{ target_defaults: {}, variables: {} }`), and the keyword
+// filter drops `yield`. So read every key with the compiler's own parser (the one the shaker's tree comes from) and filter nothing from it.
+const {default:parseJs}=await import(Bun.pathToFileURL(Bun.argv[2].replace(/builtins\.js$/,'parser/index.js')).href);
+const keyOf=(n:any)=>n&&!n.computed&&n.key&&(n.key.type==='Identifier'?n.key.name:typeof n.key.value==='string'?n.key.value:undefined);
+const visit=(n:any)=>{if(!n||typeof n!=='object')return;if(Array.isArray(n)){for(const x of n)visit(x);return;}
+  if(n.type==='Property'||n.type==='MethodDefinition'||n.type==='PropertyDefinition'||n.type==='AccessorProperty'){const k=keyOf(n);if(k)demand.add(k);}
+  if(n.type==='MemberExpression'&&!n.computed&&n.property?.type==='Identifier')demand.add(n.property.name);
+  for(const k in n)if(k!=='start'&&k!=='end'&&k[0]!=='_')visit(n[k]);};
+const walkAst=(dir:string)=>{for(const e of fs.readdirSync(dir,{withFileTypes:true})){const p=dir+'/'+e.name;if(e.isDirectory())walkAst(p);else if(e.name.endsWith('.js')){
+  try{visit(parseJs(fs.readFileSync(p,'utf8'),{module:true}));}catch(err){throw new Error(`gen-names: cannot parse ${p}: ${(err as Error).message}`);}}}};
+walkAst(root);
 console.log('globalThis.__sbDemandNames = '+JSON.stringify([...demand].filter(n=>!n.startsWith('__')).sort())+';');

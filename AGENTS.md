@@ -61,6 +61,7 @@ bun install --frozen-lockfile
 bun run typecheck
 bun run lint:scripts
 bun test test/a21-base-inputs.test.ts
+bun test test/a21-demand-names.test.ts
 bun run build out/ci       # downloads pinned Porffor, Zig, BearSSL and SQLite, SHA-256 checked, then builds
 ```
 

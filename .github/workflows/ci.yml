@@ -168,6 +168,9 @@ jobs:
           cmp .sproutboat-packages/packages/toolchain/vendor/porffor-patched.json vendor/toolchain/vendor/porffor-patched.json
       - name: Test template base inputs
         run: bun test test/a21-base-inputs.test.ts
+      # The anchor demand list (build/a21/gen-names.ts) names every member the node:* runtime writes, so no app name can wake runtime code the generation dropped. Parser only, no compile.
+      - name: Test anchor demand names
+        run: bun test test/a21-demand-names.test.ts
       # The pinned-input downloads: the Zig mirror base and the download timeout. No network.
       - name: Test pinned-input downloads
         run: bun test test/deps-download.test.ts
