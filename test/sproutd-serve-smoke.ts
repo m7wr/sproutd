@@ -13,10 +13,11 @@
 // keep-alive connections, a restart, a port another program holds and the public-bind warning.
 // Section 14: releases (apps/NAME/current -> releases/TS, secrets.env in the app folder), POST /reload/ID and its rows, a switch of current under load and a request in flight
 // across it, and the daemon's probation (a build rolled back by the daemon is shown on GET /apps and is not deployed again while the folder holds it).
+// Section 17: an apps folder that cannot be read (mode 000) for longer than the removal grace period removes nothing; a removal after it reads again still works.
 // The runs of the other sections pass --verbose, so what they read from stderr (the notes, the isolation report, the admin API line) is there.
 import { spawnSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import net from "node:net";
 import { networkInterfaces } from "node:os";
@@ -1304,6 +1305,28 @@ function keepAlive(port: number) {
   } finally {
     await new Promise<void>((done) => fake.close(() => done()));
   }
+}
+
+// ---- 17. an apps folder that cannot be read for a while is not "every app is gone" ----
+// A scan that fails to list a folder must not remove what the daemon serves: nothing is removed while it fails, and a real removal still works once it reads again.
+// A user that can read any folder (root) cannot make the folder unreadable, so the section is skipped there.
+if (process.getuid?.() === 0) console.log("SKIP unreadable apps folder: running as root, which reads any folder");
+else {
+  const root = join(scratch, "apps-unreadable");
+  app(root, "keep", "keep v1", `{"name":"keep","routes":["keep.test/*"],"workers_dev":false}`);
+  app(root, "gone", "gone v1", `{"name":"gone","routes":["gone.test/*"],"workers_dev":false}`);
+  const r = await serve(["--rescan-ms", "200", "--remove-grace-ms", "1000"], root);
+  const g = (host: string) => get(r.port, host, "/");
+  try {
+    check("an apps folder: both apps are served", (await g("keep.test")).body === "keep v1" && (await g("gone.test")).body === "gone v1");
+    chmodSync(root, 0o000);
+    await sleep(3500);  // several rescans, and past the removal grace (1 s)
+    check("an apps folder that cannot be read: its apps keep serving past the grace period", (await g("keep.test")).body === "keep v1" && (await g("gone.test")).body === "gone v1", r.stderr().slice(-400));
+    check("the unreadable folder is said, and nothing was removed", r.stderr().includes("cannot read the folder") && !/removed (keep|gone)\b/.test(r.stderr()), r.stderr().slice(-400));
+    chmodSync(root, 0o755);
+    rmSync(join(root, "gone"), { recursive: true });
+    check("once the folder reads again, a folder that is really gone is removed after the grace period", await until("gone", async () => (await g("gone.test")).status === 404, 15000) && (await g("keep.test")).body === "keep v1");
+  } finally { chmodSync(root, 0o755); await r.stop().catch(() => 0); }
 }
 
 rmSync(scratch, { recursive: true, force: true });

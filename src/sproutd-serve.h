@@ -294,6 +294,7 @@ struct Scan {
   std::set<std::string> building;
   std::set<std::string> held;  // directories whose files cannot be served as written right now (a bad wrangler file, a malformed secrets.env)
   std::map<std::string, std::string> why_held;  // held directory -> what is wrong (`POST /reload/ID` answers with it)
+  bool incomplete = false;  // a target could not be read (not "it is gone"): what the scan did not list is unknown, so nothing is removed on its word
 };
 
 // Every target, now.
@@ -324,14 +325,27 @@ static Scan scan(const Options& o) {
       else {
         s.watch_dirs.push_back(t);
         std::vector<std::string> names;
+        // A folder that cannot be listed (or listed to the end) says nothing about which apps are in it: see Scan::incomplete.
+        int listing = 0;
         if (DIR* d = opendir(t.c_str())) {
+          errno = 0;
           while (dirent* e = readdir(d)) if (e->d_name[0] != '.') names.push_back(e->d_name);
+          listing = errno;
           closedir(d);
-        }
+        } else listing = errno;
+        if (listing) { s.incomplete = true; s.problems.push_back(t + ": cannot read the folder (" + strerror(listing) + "); no app is removed while it cannot be read"); }
         std::sort(names.begin(), names.end());
-        for (const std::string& n : names) if (is_dir(t + "/" + n)) one(t + "/" + n, "");
+        for (const std::string& n : names) {
+          struct stat st;
+          if (stat((t + "/" + n).c_str(), &st)) { if (errno != ENOENT && errno != ENOTDIR) s.incomplete = true; continue; }  // a link to nothing is not an app; an entry that cannot be looked at is not known to be gone
+          if (S_ISDIR(st.st_mode)) one(t + "/" + n, "");
+        }
       }
-    } else s.problems.push_back(t + ": no such file or directory");
+    } else {
+      struct stat st;
+      if (stat(t.c_str(), &st) && errno != ENOENT && errno != ENOTDIR) { s.incomplete = true; s.problems.push_back(t + ": cannot be read (" + strerror(errno) + "); no app is removed while it cannot be read"); }
+      else s.problems.push_back(t + ": no such file or directory");
+    }
   }
   // A route can belong to one app: the first app by id keeps it, a later one is told. (A config that routed one name to two apps would not start.)
   std::map<std::string, std::string> taken;
@@ -768,6 +782,7 @@ struct Serve {
     }
     // Apps the daemon holds that the folder no longer has: removed after the grace period (never at once: a swap renames the old folder away first).
     if (!only.empty()) return;
+    if (s.incomplete) return;  // a target could not be read this round (said by report): an app missing from it is not known to be gone
     for (const auto& [id, l] : live) {
       if (s.apps.count(id)) continue;
       bool building_here = false;
