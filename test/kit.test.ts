@@ -464,7 +464,8 @@ describe("the kit checks its own files", () => {
     const root = scratch();
     write(join(root, "compile"), "#!/usr/bin/env bun\n");
     write(join(root, "build/a21/compile-app.ts"), "export {};\n");
-    write(join(root, "generation/manifest.json"), '{"abi":"' + "a".repeat(64) + '"}\n');
+    write(join(root, "generation/app-0/interface.json"), '{"format":1}\n');
+    write(join(root, "generation/manifest.json"), JSON.stringify({ abi: "a".repeat(64), interfaceSha256: sha256(readFileSync(join(root, "generation/app-0/interface.json"))) }) + "\n");
     write(join(root, "generation/app-0/shared-prelude.js"), "// prelude\n");
     write(join(root, "runtime/wrap.ts"), "export function wrapNativeFetchHandler() { return \"\"; }\n");
     write(join(root, "runtime/bundle.ts"), "export async function bundleHandler() { return { code: \"\" }; }\n");
@@ -472,10 +473,10 @@ describe("the kit checks its own files", () => {
     write(join(root, "runtime/node-shims.ts"), "export const NODE_SHIMS = {};\n");
     write(join(root, "runtime/PROVENANCE.md"), "runtime\n");
     const files: Record<string, string> = {};
-    for (const rel of ["compile", "runtime/wrap.ts", "runtime/bundle.ts", "runtime/node-shims.ts", "runtime/compat.ts", "runtime/PROVENANCE.md", "build/a21/compile-app.ts", "generation/manifest.json", "generation/app-0/shared-prelude.js"]) files[rel] = sha256(readFileSync(join(root, rel)));
+    for (const rel of ["compile", "runtime/wrap.ts", "runtime/bundle.ts", "runtime/node-shims.ts", "runtime/compat.ts", "runtime/PROVENANCE.md", "build/a21/compile-app.ts", "generation/manifest.json", "generation/app-0/interface.json", "generation/app-0/shared-prelude.js"]) files[rel] = sha256(readFileSync(join(root, rel)));
     write(
       join(root, "manifest.json"),
-      JSON.stringify({ version: "2026.12.22", abi: "a".repeat(64), generationDigests: { abi: "a".repeat(64) }, runtime: "bun>=1.3", hostTargets: ["linux-x64"], files }),
+      JSON.stringify({ version: "2026.12.22", abi: "a".repeat(64), interfaceSha256: files["generation/app-0/interface.json"], generationDigests: { abi: "a".repeat(64) }, runtime: "bun>=1.3", hostTargets: ["linux-x64"], files }),
     );
     return root;
   }
@@ -582,6 +583,14 @@ describe("the kit checks its own files", () => {
     rmSync(join(root, "generation/manifest.json"));
     expect(refusal(() => checkKit(root)).refusals[0]!.reason).toMatch(/generation\/manifest.json: missing/);
   });
+
+  test("a kit interface that disagrees with its interfaceSha256 is refused", () => {
+    const root = fakeKit();
+    write(join(root, "generation/app-0/interface.json"), '{"format":1,"changed":true}\n');
+    const error = refusal(() => checkKit(root));
+    expect(error.refusals[0]!.field).toBe("kit");
+    expect(error.refusals[0]!.reason).toMatch(/generation\/app-0\/interface\.json/);
+  });
 });
 
 describe("the packer's file set", () => {
@@ -590,6 +599,7 @@ describe("the packer's file set", () => {
     // Required, read, and carried.
     for (const rel of [
       "manifest.json",
+      "app-0/interface.json",
       "app-0/metadata.json",
       "app-0/metadata.json.bin",
       "app-0/worker.js",
@@ -613,6 +623,7 @@ describe("the packer's file set", () => {
 
   test("the generation's compile set is carried, the daemon and the rest are not", () => {
     const files = generationFiles(fakeGeneration());
+    expect(files).toContain("app-0/interface.json");
     expect(files).toContain("app-0/metadata.json.bin");
     expect(files).toContain("app-0/c/porf.h");
     expect(files).toContain("compiler/compiler/render.js");
@@ -692,7 +703,8 @@ describe("the compile's exit codes", () => {
     const source = readFileSync(join(import.meta.dir, "../kit/compile.ts"));
     writeFileSync(join(root, "compile"), source);
     write(join(root, "build/a21/compile-app.ts"), "export {};\n");
-    write(join(root, "generation/manifest.json"), '{"abi":"' + "a".repeat(64) + '"}\n');
+    write(join(root, "generation/app-0/interface.json"), '{"format":1}\n');
+    write(join(root, "generation/manifest.json"), JSON.stringify({ abi: "a".repeat(64), interfaceSha256: sha256(readFileSync(join(root, "generation/app-0/interface.json"))) }) + "\n");
     write(join(root, "generation/app-0/shared-prelude.js"), "// prelude\n");
     write(join(root, "runtime/wrap.ts"), "export function wrapNativeFetchHandler() { return \"\"; }\n");
     write(join(root, "runtime/bundle.ts"), "export async function bundleHandler() { return { code: \"\" }; }\n");
@@ -701,11 +713,11 @@ describe("the compile's exit codes", () => {
     write(join(root, "runtime/PROVENANCE.md"), "runtime\n");
     write(join(root, "bearssl/bearssl-1234567.tar.gz"), "not really an archive\n");
     const files: Record<string, string> = {};
-    for (const rel of ["compile", "runtime/wrap.ts", "runtime/bundle.ts", "runtime/node-shims.ts", "runtime/compat.ts", "runtime/PROVENANCE.md", "build/a21/compile-app.ts", "generation/manifest.json", "generation/app-0/shared-prelude.js", "bearssl/bearssl-1234567.tar.gz"])
+    for (const rel of ["compile", "runtime/wrap.ts", "runtime/bundle.ts", "runtime/node-shims.ts", "runtime/compat.ts", "runtime/PROVENANCE.md", "build/a21/compile-app.ts", "generation/manifest.json", "generation/app-0/interface.json", "generation/app-0/shared-prelude.js", "bearssl/bearssl-1234567.tar.gz"])
       files[rel] = sha256(readFileSync(join(root, rel)));
     write(
       join(root, "manifest.json"),
-      JSON.stringify({ version: "2026.12.22", abi: "a".repeat(64), generationDigests: { abi: "a".repeat(64) }, runtime: "bun>=1.3", hostTargets: ["linux-x64"], files }),
+      JSON.stringify({ version: "2026.12.22", abi: "a".repeat(64), interfaceSha256: files["generation/app-0/interface.json"], generationDigests: { abi: "a".repeat(64) }, runtime: "bun>=1.3", hostTargets: ["linux-x64"], files }),
     );
     return root;
   }

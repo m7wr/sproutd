@@ -25,8 +25,9 @@
 //   compile      kit/compile.ts, the entry (run it with bun);
 //   LICENSE      sproutd's Apache-2.0 text;  NOTICE  the third-party notices of what is inside;
 //   THIRD-PARTY.md  the long form of NOTICE (copyright lines, licence texts, pins);
-//   manifest.json  { version, abi, buildId?, layoutContract?, target, compileIdentity, generationDigests, runtime, hostTargets, files }.
-//   `abi` is the 64-hex app ABI; `buildId` and `layoutContract` are provenance passed through from the
+//   manifest.json  { version, abi, interfaceSha256, buildId?, layoutContract?, target, compileIdentity, generationDigests, runtime, hostTargets, files }.
+//   `abi` is the 64-hex app ABI; `interfaceSha256` is the sha256 of the generation's app-0/interface.json
+//   (required); `buildId` and `layoutContract` are provenance passed through from the
 //   generation manifest when present (never compared against modules); `compileIdentity` is the
 //   compiler/driver identity the local build cache keys on beside `abi` (docs/kit.md).
 //
@@ -348,6 +349,7 @@ export function kitName(version: string, arch: "x86_64" | "aarch64" = TARGET_ARC
 /** What the compile reads from a generation: the template app, the frozen ABI, the module it links against and the compiler. */
 export const GENERATION_REQUIRED = [
   "manifest.json",
+  "app-0/interface.json",
   "app-0/metadata.json",
   "app-0/metadata.json.bin",
   "app-0/worker.js",
@@ -467,7 +469,18 @@ export function compileIdentity(files: Record<string, string>): string {
  */
 export function generationDigests(generation: string, expectedFile = expectedFileFor(TARGET_ARCH), allowNew = false) {
   const provenance = generationProvenance(generation);
-  const got: Record<string, string | number> = { abi: provenance.abi };
+  const manifest = JSON.parse(readFileSync(join(generation, "manifest.json"), "utf8")) as { interfaceSha256?: unknown };
+  if (typeof manifest.interfaceSha256 !== "string" || !SHA256_HEX.test(manifest.interfaceSha256)) {
+    throw new Error(`${generation}/manifest.json has no interfaceSha256 (069 interface dump)`);
+  }
+  const declaredInterfaceSha256 = manifest.interfaceSha256;
+  const interfaceFile = join(generation, "app-0/interface.json");
+  if (!existsSync(interfaceFile)) throw new Error(`${generation} has no app-0/interface.json (069 interface dump)`);
+  const interfaceSha256 = sha256(readFileSync(interfaceFile));
+  if (interfaceSha256 !== declaredInterfaceSha256) {
+    throw new Error(`${generation}/app-0/interface.json sha256 ${interfaceSha256.slice(0, 12)} differs from manifest.json interfaceSha256 ${declaredInterfaceSha256.slice(0, 12)}`);
+  }
+  const got: Record<string, string | number> = { abi: provenance.abi, interfaceSha256 };
   if (provenance.buildId !== undefined) got.buildId = provenance.buildId;
   if (provenance.layoutContract !== undefined) got.layoutContract = provenance.layoutContract;
   Object.assign(got, {
@@ -596,6 +609,7 @@ export async function pack(options: PackOptions) {
     const manifest = {
       version,
       abi: got.abi,
+      interfaceSha256: got.interfaceSha256,
       ...(got.buildId !== undefined ? { buildId: got.buildId } : {}),
       ...(got.layoutContract !== undefined ? { layoutContract: got.layoutContract } : {}),
       target: TARGET,
@@ -624,6 +638,7 @@ export async function pack(options: PackOptions) {
       sha256: digest,
       version,
       abi: got.abi,
+      interfaceSha256: got.interfaceSha256,
       matchesExpected,
       files: copied.length + 1,
     };

@@ -159,7 +159,11 @@ function listFiles(root: string, recursive: boolean): string[] {
 /** Everything an admission result depends on: the manifest, the template app and the compiler, not the native host. */
 export function admissionKey(frozen: string): string {
   const key = createHash("sha256");
-  const template = ["shared-prelude.js", "anchor-ns.js", "app.js", "worker.js", "metadata.json"].map((file) =>
+  // 069: app-0/interface.json is part of the generation and its admission key (design 11 section 7). Older
+  // generations without it are refused rather than silently keyed on the rest of the tree.
+  const interfaceFile = join(frozen, "app-0/interface.json");
+  if (!existsSync(interfaceFile)) throw new Error(`${frozen} has no app-0/interface.json (069 interface dump)`);
+  const template = ["shared-prelude.js", "anchor-ns.js", "app.js", "worker.js", "metadata.json", "interface.json"].map((file) =>
     join(frozen, "app-0", file),
   );
   const files = [
@@ -723,6 +727,13 @@ export async function scanPrograms(options: ScanOptions): Promise<{ rows: ScanRo
       2,
     ),
   );
+  const frozenManifest = readJson<{ abi: string; interfaceSha256?: string }>(join(frozen, "manifest.json"));
+  const frozenInterface = join(frozen, "app-0/interface.json");
+  if (!existsSync(frozenInterface)) throw new Error(`${frozen} has no app-0/interface.json (069 interface dump)`);
+  const frozenInterfaceSha = sha256Hex(readFileSync(frozenInterface));
+  if (frozenManifest.interfaceSha256 !== frozenInterfaceSha) {
+    throw new Error(`${frozen}: app-0/interface.json sha256 ${frozenInterfaceSha.slice(0, 12)} differs from manifest.json interfaceSha256 ${String(frozenManifest.interfaceSha256 ?? "missing").slice(0, 12)}`);
+  }
   const expected = readJson<DynamicMeta>(join(frozen, "app-0/metadata.json"));
   const expectedCount = expected.fnBase[expected.appUnit] ?? 0;
   const frozenC = join(frozen, "app-0/c");
@@ -918,7 +929,7 @@ export async function scanPrograms(options: ScanOptions): Promise<{ rows: ScanRo
     compileFailed: count("compile_failed"),
     compileTimeout: count("compile_timeout"),
     cached: rows.filter((row) => row.cached).length,
-    frozenABI: readJson<{ abi: string }>(join(frozen, "manifest.json")).abi,
+    frozenABI: frozenManifest.abi,
     cacheKey: basename(cache),
     scope: SCOPE,
   };

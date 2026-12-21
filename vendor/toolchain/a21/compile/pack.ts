@@ -21,6 +21,7 @@ import {
   firstLine,
   mentionsAny,
   mentionsAnyByRegex,
+  sha256Hex,
   splitLines,
 } from "./c-text";
 import {
@@ -161,7 +162,14 @@ function callingConvention(frozen: string): CallingConvention {
 export function packAdmitted(options: PackOptions): string {
   const { frozen, scanDir } = options;
   const convention = callingConvention(frozen);
-  const abi = readJson<{ abi: string }>(join(frozen, "manifest.json")).abi;
+  const frozenManifest = readJson<{ abi: string; interfaceSha256?: string }>(join(frozen, "manifest.json"));
+  const abi = frozenManifest.abi;
+  const frozenInterface = join(frozen, "app-0/interface.json");
+  if (!existsSync(frozenInterface)) throw new Error(`${frozen} has no app-0/interface.json (069 interface dump)`);
+  const frozenInterfaceSha = sha256Hex(readFileSync(frozenInterface));
+  if (frozenManifest.interfaceSha256 !== frozenInterfaceSha) {
+    throw new Error(`${frozen}: app-0/interface.json sha256 ${frozenInterfaceSha.slice(0, 12)} differs from manifest.json interfaceSha256 ${String(frozenManifest.interfaceSha256 ?? "missing").slice(0, 12)}`);
+  }
   const results = readJson<{ results: (Row & Record<string, PythonJsonValue>)[] }>(
     join(scanDir, "results.json"),
   ).results;

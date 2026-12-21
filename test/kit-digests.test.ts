@@ -12,10 +12,15 @@ const dir = mkdtempSync(join(tmpdir(), "kit-digests-"));
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
 const sha = (s: string) => createHash("sha256").update(s).digest("hex");
 
+const interfaceText = '{"format": 1}\n';
+const interfaceSha256 = sha(interfaceText);
+
 function generation(provider: "open" | "hardened", extra: Record<string, unknown> = {}) {
   const gen = join(dir, provider + (extra.buildId === undefined ? "" : `-${String(extra.buildId).slice(0, 4)}`));
   mkdirSync(join(gen, "native-host"), { recursive: true });
-  writeFileSync(join(gen, "manifest.json"), JSON.stringify({ abi: "a".repeat(64), provider, ...extra }));
+  mkdirSync(join(gen, "app-0"), { recursive: true });
+  writeFileSync(join(gen, "manifest.json"), JSON.stringify({ abi: "a".repeat(64), interfaceSha256, provider, ...extra }));
+  writeFileSync(join(gen, "app-0/interface.json"), interfaceText);
   for (const f of ["module-a.so", "libsprout-native.so"]) writeFileSync(join(gen, "native-host", f), f);
   writeFileSync(join(gen, "native-host/native-host"), `host-${provider}`);
   return gen;
@@ -93,4 +98,12 @@ test("compileIdentity follows the compiler and driver files, not app-0, the prel
   for (const rel of ["compile", "build/a21/compile-app.ts", "vendor/toolchain/a21/compile/pack.ts", "runtime/wrap.ts", "generation/compiler/compiler/render.js"]) {
     expect(compileIdentity({ ...base, [rel]: sha(rel + "-changed") })).not.toBe(id);
   }
+});
+
+test("the interface file and manifest interfaceSha256 must agree", () => {
+  const gen = generation("hardened");
+  writeFileSync(join(gen, "app-0/interface.json"), '{"format": 1, "changed": true}\n');
+  expect(() => generationDigests(gen, expectedFile)).toThrow(/interface\.json sha256 .* differs from manifest\.json interfaceSha256/);
+  writeFileSync(join(gen, "manifest.json"), JSON.stringify({ abi: "a".repeat(64), provider: "hardened" }));
+  expect(() => generationDigests(gen, expectedFile)).toThrow(/has no interfaceSha256/);
 });

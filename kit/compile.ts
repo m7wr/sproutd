@@ -53,6 +53,8 @@ export type KitManifest = {
   version: string;
   /** The 64-hex app ABI modules compile against (design 069). The 8-hex generation tag is its first 8 digits. */
   abi: string;
+  /** SHA-256 of the generation's app-0/interface.json (069 interface dump); hashed into abi as well. Required: checkKit refuses a kit without it. */
+  interfaceSha256?: string;
   /** Optional build provenance from the generation manifest: never compared against modules. */
   buildId?: string;
   /** Optional SproutAppV1 layout contract version from the generation manifest: validated as a positive integer, printed, never compared. */
@@ -61,7 +63,7 @@ export type KitManifest = {
   compileIdentity?: string;
   /** The Zig target the kit's modules are linked for (build/deps.ts TARGETS). Kits from before the arm64 build have none: x86-64. */
   target?: string;
-  /** The generation's four digests, from the release's inputs/expected.json (inputs/expected-aarch64.json in the arm64 kit). */
+  /** The generation's digests, from the release's inputs/expected.json (inputs/expected-aarch64.json in the arm64 kit). */
   generationDigests: Record<string, string | number>;
   /** The lane the entry runs in: bun, >= the version it needs. */
   runtime: string;
@@ -130,6 +132,9 @@ export function checkKit(kitRoot: string): KitManifest {
   if (!isString(manifest.version) || !/^\d{4}\.\d{2}\.\d{2}(\.[1-9]\d*)?(-rc\.[1-9]\d*)?$/.test(manifest.version))
     refuse("kit", `${path}: version is not a date version (YYYY.MM.DD[.N][-rc.K])`);
   if (!isString(manifest.abi) || !/^[0-9a-f]{64}$/.test(manifest.abi)) refuse("kit", `${path}: abi is not a SHA-256`);
+  if (!isString(manifest.interfaceSha256) || !/^[0-9a-f]{64}$/.test(manifest.interfaceSha256))
+    refuse("kit", `${path}: interfaceSha256 is not a SHA-256`);
+  const declaredInterfaceSha256 = manifest.interfaceSha256;
   if (manifest.buildId !== undefined && (!isString(manifest.buildId) || !/^[0-9a-f]{64}$/.test(manifest.buildId)))
     refuse("kit", `${path}: buildId is not a SHA-256`);
   if (manifest.layoutContract !== undefined && (!Number.isInteger(manifest.layoutContract) || manifest.layoutContract < 1))
@@ -165,9 +170,15 @@ export function checkKit(kitRoot: string): KitManifest {
     "runtime/PROVENANCE.md",
     "build/a21/compile-app.ts",
     "generation/manifest.json",
+    "generation/app-0/interface.json",
     "generation/app-0/shared-prelude.js",
   ].filter((rel) => !existsSync(join(kitRoot, rel)));
   for (const rel of missing) bad.push(`${rel}: missing from the kit`);
+  const interfaceFile = join(kitRoot, "generation/app-0/interface.json");
+  if (existsSync(interfaceFile)) {
+    const got = sha256(readFileSync(interfaceFile));
+    if (got !== declaredInterfaceSha256) bad.push(`generation/app-0/interface.json: sha256 ${got.slice(0, 12)}, manifest ${declaredInterfaceSha256.slice(0, 12)}`);
+  }
   if (bad.length > 0) {
     const head = bad.slice(0, 6).join("; ");
     const more = bad.length > 6 ? ` (and ${bad.length - 6} more)` : "";
@@ -177,7 +188,7 @@ export function checkKit(kitRoot: string): KitManifest {
     );
   }
   // The generation manifest inside the kit is the source of the app ABI: it must agree with the kit's own `abi`, and any
-  // buildId/layoutContract the kit repeats must agree with it too (an old kit manifest without them is still accepted).
+  // interfaceSha256/buildId/layoutContract the kit repeats must agree with it too (an old kit manifest without them is still accepted).
   try {
     const parsed: unknown = JSON.parse(readFileSync(join(kitRoot, "generation/manifest.json"), "utf8"));
     if (!isObject(parsed)) refuse("kit", "generation/manifest.json is not a JSON object");
@@ -185,7 +196,7 @@ export function checkKit(kitRoot: string): KitManifest {
     if (!isString(genAbi) || !/^[0-9a-f]{64}$/.test(genAbi)) refuse("kit", "generation/manifest.json has no 64-hex abi");
     if (genAbi !== manifest.abi)
       refuse("kit", `generation/manifest.json is for app abi ${genAbi.slice(0, 8)}, but the kit manifest says ${manifest.abi.slice(0, 8)}`);
-    for (const key of ["buildId", "layoutContract"] as const) {
+    for (const key of ["interfaceSha256", "buildId", "layoutContract"] as const) {
       if (manifest[key] !== undefined && parsed[key] !== undefined && manifest[key] !== parsed[key])
         refuse("kit", `generation/manifest.json ${key} does not match the kit manifest`);
     }

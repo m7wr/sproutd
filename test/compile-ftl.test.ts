@@ -3,6 +3,7 @@
 // rule, and what a real scan puts into the child's environment.
 //   bun test test/compile-ftl.test.ts
 import { afterAll, describe, expect, test } from "bun:test";
+import { createHash } from "node:crypto";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -154,7 +155,9 @@ describe("a scan", () => {
   async function childEnv(environment: Record<string, string>, cpus?: number): Promise<string[]> {
     const dir = scratch();
     const frozen = join(dir, "frozen");
-    write(join(frozen, "manifest.json"), '{"abi":"test"}\n');
+    const interfaceBytes = '{"format": 1}\n';
+    write(join(frozen, "app-0/interface.json"), interfaceBytes);
+    write(join(frozen, "manifest.json"), JSON.stringify({ abi: "test", interfaceSha256: createHash("sha256").update(interfaceBytes).digest("hex") }) + "\n");
     write(
       join(frozen, "app-0/metadata.json"),
       JSON.stringify({ appUnit: "worker.js", fnBase: { "worker.js": 1 }, dbase: { "worker.js": 0 }, zbase: {}, fnrecBase: {}, fnNameOff: [0], imageEnd: 16, staticEnd: 0, funcs: [{}], globals: [] }),
