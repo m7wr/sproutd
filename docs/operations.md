@@ -297,10 +297,10 @@ stopped; the requests in flight on it answer `503` and carry the outcome in the 
 events, `exceededCpu` or `exceededWallTime`. The app's next request starts a fresh worker, with the
 usual back-off.
 
-    cpu-ms N      CPU the worker may use for a request. Default 2000. `--cpu-ms N` (1 to 600000)
-                  in `sproutd serve` for every app; a wrangler `limits.cpu_ms` (1 to 600000) wins
+    cpu-ms N      CPU the worker may use for a request. Default 2000. `--cpu-ms N` (10 to 600000)
+                  in `sproutd serve` for every app; a wrangler `limits.cpu_ms` (10 to 600000) wins
                   for that app.
-    wall-ms N     The request's deadline, default 30000. `--wall-ms N` (1 to 3600000).
+    wall-ms N     The request's deadline, default 30000. `--wall-ms N` (100 to 600000).
 
 - **The CPU budget counts work.** The budget counts what the worker used since it last made progress:
   answered, streamed a chunk, read a body, or went from idle to busy. A worker that answered every

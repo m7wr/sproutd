@@ -571,6 +571,18 @@ try {
     } finally { try { envDelay.child.kill("SIGKILL"); } catch {} }
     const badDelay = spawnSync(sproutd, ["serve", rd, "--shutdown-delay-ms", "999999"], { encoding: "utf8", timeout: 20000 });
     check("a shutdown delay out of range is a usage error", badDelay.status === 2 && badDelay.stderr.includes("--shutdown-delay-ms needs a number"), badDelay.stderr);
+    // The limit ranges are the daemon's (src/limit-ranges.h): one below and one above each range is a usage error that names the flag, the value and the range. The two
+    // ends get past the options; --runtime points at a folder with no runtime, so a start that gets past them stops there with its own message, before it listens.
+    for (const [flag, lo, hi] of [["--cpu-ms", 10, 600000], ["--wall-ms", 100, 600000], ["--memory-mb", 8, 4096]] as const) {
+      for (const bad of [lo - 1, hi + 1]) {
+        const r = spawnSync(sproutd, ["serve", rd, flag, String(bad)], { encoding: "utf8", timeout: 20000 });
+        check(`${flag} ${bad} is refused, naming the flag, the value and the range`, r.status === 2 && r.stderr.includes(`${flag} needs a number from ${lo} to ${hi}, got "${bad}"`), r.stderr);
+      }
+      for (const ok of [lo, hi]) {
+        const r = spawnSync(sproutd, ["serve", rd, flag, String(ok), "--runtime", join(scratch, "no-runtime")], { encoding: "utf8", timeout: 20000 });
+        check(`${flag} ${ok} gets past the options`, r.status === 2 && r.stderr.includes("has no module-a.so") && !r.stderr.includes("needs a number"), r.stderr);
+      }
+    }
   }
 }
 

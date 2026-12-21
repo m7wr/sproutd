@@ -7,6 +7,7 @@
 // the file (vars, bindings): serve routes and limits, it does not rebuild. Every top-level field is classified in field_table() below: a field that is not
 // one of Wrangler's is an error naming it, a partly served one needs `sproutd serve --experimental`, a product with no engine here is said at start.
 #pragma once
+#include "limit-ranges.h"
 #include <algorithm>
 #include <cctype>
 #include <cstdio>
@@ -443,7 +444,7 @@ inline bool read_wrangler(const std::string& text, const std::string& fallback_n
   if (const Json* l = root.get("limits")) {
     if (l->type == Json::Obj) {
       if (const Json* c = l->get("cpu_ms")) {
-        if (c->type != Json::Num || c->n < 1 || c->n > 600000) { error = "`limits.cpu_ms` is not a number from 1 to 600000"; return false; }
+        if (c->type != Json::Num || c->n < LIMIT_CPU_MS.lo || c->n > LIMIT_CPU_MS.hi) { error = "`limits.cpu_ms` is not a number from " + std::to_string(LIMIT_CPU_MS.lo) + " to " + std::to_string(LIMIT_CPU_MS.hi); return false; }  // the daemon's range (src/limit-ranges.h)
         out.cpu_ms = (long)c->n;
       }
     }

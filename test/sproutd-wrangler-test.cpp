@@ -105,6 +105,11 @@ int main() {
     std::string e;
     check(read("{\"name\": \"a\", \"limits\": {\"cpu_ms\": 50}}", c, e) && c.cpu_ms == 50, "limits.cpu_ms", e);
     check(!read("{\"name\": \"a\", \"limits\": {\"cpu_ms\": 0}}", c, e), "cpu_ms 0 is refused");
+    // The daemon's range (10 to 600000, src/limit-ranges.h): a value below it would stop the daemon at its start, so the file is refused here.
+    check(!read("{\"name\": \"a\", \"limits\": {\"cpu_ms\": 9}}", c, e) && e.find("limits.cpu_ms") != std::string::npos && e.find("from 10 to 600000") != std::string::npos, "cpu_ms 9 is refused, naming the range", e);
+    check(read("{\"name\": \"a\", \"limits\": {\"cpu_ms\": 10}}", c, e) && c.cpu_ms == 10, "cpu_ms 10 is taken", e);
+    check(read("{\"name\": \"a\", \"limits\": {\"cpu_ms\": 600000}}", c, e) && c.cpu_ms == 600000, "cpu_ms 600000 is taken", e);
+    check(!read("{\"name\": \"a\", \"limits\": {\"cpu_ms\": 600001}}", c, e), "cpu_ms 600001 is refused");
     check(!read("{\"name\": \"a\", \"limits\": {\"cpu_ms\": \"50\"}}", c, e), "cpu_ms must be a number");
     check(read("{\"name\": \"a\", \"limits\": {\"subrequests\": 5}}", c, e) && c.cpu_ms == -1, "other limits are ignored", e);
     check(read("{\"name\": \"a\", \"services\": [{\"binding\": \"AUTH\", \"service\": \"Auth-Svc\"}]}", c, e, "folder", {true}) && join(c.services) == "AUTH=auth-svc", "a service binding", e + join(c.services));

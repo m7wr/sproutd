@@ -26,6 +26,7 @@
 #pragma once
 #include "app-ports.h"
 #include "assets-serve.h"
+#include "limit-ranges.h"
 #include "sha256.h"
 #include "sproutd-wrangler.h"
 #include <algorithm>
@@ -1241,14 +1242,6 @@ static std::string help_text() {
     "  (no uid, cgroup, Landlock or seccomp): run apps you trust.\n";
 }
 
-static bool parse_number(const char* text, long lo, long hi, long& out) {
-  char* end = nullptr;
-  const long v = strtol(text, &end, 10);
-  if (!text[0] || *end || v < lo || v > hi) return false;
-  out = v;
-  return true;
-}
-
 // [HOST:]PORT, [V6]:PORT, HOST, or PORT. HOST is an IP literal.
 static bool parse_listen(const std::string& text, std::string& host, long& port, std::string& error) {
   std::string h = text, p;
@@ -1341,7 +1334,7 @@ static int serve_main(int argc, char** argv) {
   if (const char* env = getenv("SPROUTD_VERBOSE")) o.verbose = !strcmp(env, "1");
   for (int i = 2; i < argc; i++) {
     const std::string a = argv[i];
-    auto value = [&](long lo, long hi, long& out) { if (i + 1 >= argc || !parse_number(argv[i + 1], lo, hi, out)) { fprintf(stderr, "sproutd: %s needs a number from %ld to %ld\n", a.c_str(), lo, hi); return false; } i++; return true; };
+    auto value = [&](long lo, long hi, long& out) { std::string why; if (!parse_option_number(a, i + 1 < argc ? argv[i + 1] : nullptr, lo, hi, out, why)) { fprintf(stderr, "sproutd: %s\n", why.c_str()); return false; } i++; return true; };
     if (a == "--listen") {
       std::string error;
       if (i + 1 >= argc || !parse_listen(argv[i + 1], o.listen_host, o.port, error)) { fprintf(stderr, "sproutd: --listen needs [HOST:]PORT (HOST an IP address)%s%s\n", error.empty() ? "" : ": ", error.c_str()); return 2; }
@@ -1363,9 +1356,9 @@ static int serve_main(int argc, char** argv) {
     else if (a == "--shutdown-delay-ms") { if (!value(0, 120000, o.shutdown_delay_ms)) return 2; }
     else if (a == "--runtime" && i + 1 < argc) o.runtime = argv[++i];
     else if (a == "--reap-ms") { if (!value(1, 86400000, o.reap_ms)) return 2; }
-    else if (a == "--memory-mb") { if (!value(1, 65536, o.memory_mb)) return 2; }
-    else if (a == "--cpu-ms") { if (!value(1, 600000, o.cpu_ms)) return 2; }
-    else if (a == "--wall-ms") { if (!value(1, 3600000, o.wall_ms)) return 2; }
+    else if (a == "--memory-mb") { if (!value(LIMIT_MEMORY_MB.lo, LIMIT_MEMORY_MB.hi, o.memory_mb)) return 2; }  // the daemon's ranges (src/limit-ranges.h)
+    else if (a == "--cpu-ms") { if (!value(LIMIT_CPU_MS.lo, LIMIT_CPU_MS.hi, o.cpu_ms)) return 2; }
+    else if (a == "--wall-ms") { if (!value(LIMIT_WALL_MS.lo, LIMIT_WALL_MS.hi, o.wall_ms)) return 2; }
     else if (a == "--rescan-ms") { if (!value(100, 600000, o.rescan_ms)) return 2; }
     else if (a == "--remove-grace-ms") { if (!value(0, 3600000, o.grace_ms)) return 2; }
     else if (!a.empty() && a[0] == '-') { fprintf(stderr, "sproutd: unknown option %s\n", a.c_str()); usage(); return 2; }

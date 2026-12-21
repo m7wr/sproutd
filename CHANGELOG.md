@@ -20,6 +20,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ent
 
 ## [Unreleased]
 
+### Changed
+
+- `sproutd serve` takes the limit ranges the daemon takes: `--cpu-ms` 10 to 600000, `--wall-ms` 100 to 600000 and `--memory-mb` 8 to 4096. It took 1 to 600000, 1 to 3600000 and 1 to 65536, and the daemon refused the values outside the daemon's ranges at its start. A value outside the range is now refused at the command line, and the message names the flag, the value given and the range.
+
 ## [2026.12.18] - 2026-12-18
 
 ### Added

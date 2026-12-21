@@ -15,6 +15,7 @@
 #include "shard.h"
 #include "app-copies.h"
 #include "listen-probe.h"
+#include "limit-ranges.h"
 #include "app-ports.h"
 #include "state-root.h"
 // The quotas' shared maths is not in the open tree (it leaves with the quota helper); only the slot count is used here.
@@ -1316,16 +1317,16 @@ static std::string describe_services(const std::map<std::string,std::string>& m)
   if(m.empty())return "-";std::string out;for(auto& [b,c]:m)out+=(out.empty()?"":",")+b+"="+c;return out;
 }
 static constexpr long LIMIT_STORAGE_MB_MAX=1l<<20;  // 1 TiB
-static constexpr long LIMIT_MEMORY_MIN=8l<<20,LIMIT_MEMORY_MAX=4096l<<20;
+static constexpr long LIMIT_MEMORY_MIN=LIMIT_MEMORY_MB.lo<<20,LIMIT_MEMORY_MAX=LIMIT_MEMORY_MB.hi<<20;  // bytes; the ranges of cpu-ms, wall-ms and memory-mb are in src/limit-ranges.h, shared with `sproutd serve`
 // "cpu-ms N", "wall-ms N", "memory-mb N" pairs, applied to spec; false on a bad pair.
 static bool parse_limits(const std::vector<std::string>& w,size_t from,AppSpec& spec,bool admin=false){
   if(from>=w.size() || (w.size()-from)%2)return false;
   AppSpec out=spec;
   for(size_t i=from;i<w.size();i+=2){
     char* e;long v=strtol(w[i+1].c_str(),&e,10);if(*e)return false;
-    if(w[i]=="cpu-ms" && v>=10 && v<=600000)out.cpu=v/1000.0;
-    else if(w[i]=="wall-ms" && v>=100 && v<=600000)out.wall=v/1000.0;
-    else if(w[i]=="memory-mb" && (v<<20)>=LIMIT_MEMORY_MIN && (v<<20)<=LIMIT_MEMORY_MAX)out.memory=v<<20;
+    if(w[i]=="cpu-ms" && limit_in_range(LIMIT_CPU_MS,v))out.cpu=v/1000.0;
+    else if(w[i]=="wall-ms" && limit_in_range(LIMIT_WALL_MS,v))out.wall=v/1000.0;
+    else if(w[i]=="memory-mb" && limit_in_range(LIMIT_MEMORY_MB,v))out.memory=v<<20;
     else if(w[i]=="storage-mb" && v>=1 && v<=LIMIT_STORAGE_MB_MAX)out.storage=v<<20;
     else if(w[i]=="do-idle-ms" && (v==0 || (v>=100 && v<=600000)))out.do_idle=v;  // how long an idle object stays in memory; 0 keeps every object
     else if(w[i]=="objects" && v>=1 && v<=100000)out.do_max=v;                    // most Durable Objects awake in the worker
@@ -3992,7 +3993,7 @@ struct AdminConn:Peer {
     if(w[0]=="limits" && w.size()>=2){
       App* app=find(w[1]);if(!app)return reply("error unknown app");
       const bool limits_given=w.size()>2;
-      if(w.size()>2 && !parse_limits(w,2,app->spec,true))return reply("error usage: limits ID [cpu-ms 10-600000] [wall-ms 100-600000] [memory-mb 8-4096] [storage-mb 1-1048576] [do-idle-ms 0|100-600000] [objects 1-100000] [do-wait-ms 10-600000]");  // (the text a generation before copies printed; `copies 0` is the off switch, `copies 1` comes with a deploy: docs/operations.md, section 10)
+      if(w.size()>2 && !parse_limits(w,2,app->spec,true))return reply("error usage: limits ID [cpu-ms "+limit_range_text(LIMIT_CPU_MS)+"] [wall-ms "+limit_range_text(LIMIT_WALL_MS)+"] [memory-mb "+limit_range_text(LIMIT_MEMORY_MB)+"] [storage-mb 1-1048576] [do-idle-ms 0|100-600000] [objects 1-100000] [do-wait-ms 10-600000]");  // (the text a generation before copies printed; `copies 0` is the off switch, `copies 1` comes with a deploy: docs/operations.md, section 10)
       if(limits_given)app->sync_copy_limits();
       reply("ok "+w[1]+" "+describe_limits(app->spec));return;
     }
