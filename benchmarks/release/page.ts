@@ -226,7 +226,7 @@ function method(runs: { dir: string; run?: Row }[], rows: Row[]): string[] {
 }
 
 function appSetLine(appSet: unknown): string {
-  if (appSet === "survey") return "survey (the memory survey's real apps; any HTTP response counts as an answer except sproutd's own `app not found` 404, with no body computed by Bun)";
+  if (appSet === "survey") return "survey (the memory survey's real apps; any HTTP response counts as an answer, with no body computed by Bun)";
   if (appSet === "synthetic") return "synthetic (handlers from the density corpus)";
   if (appSet) return String(appSet);
   return "not recorded";
