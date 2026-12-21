@@ -10,7 +10,8 @@
 #                                     With inotifywait (inotify-tools, Linux) installed a save is seen at once; else it polls each second
 #   sproutd serve --verbose ...       also print what a start knows (SPROUTD_VERBOSE=1 does the same; see sproutd serve --help)
 #   sproutd build ./my-app [--out DIR]   compile only (for CI): DIR gets module.so, wrangler.jsonc and build.json, and a copy of
-#                                        assets.directory (an outside one like ../client is copied by name and rewritten in the output wrangler file)
+#                                        assets.directory (an outside one like ../client is copied by name and rewritten in
+#                                        the output wrangler file)
 #   sproutd service install [--listen [HOST:]PORT] | uninstall | status    run it as a systemd user service (sproutd service --help)
 #   sproutd --version (or -V)        the release version
 #   sproutd status | list | logs | tail | ...   the daemon's own commands, unchanged
@@ -1060,7 +1061,8 @@ cmd_build() {
   Without --out, the build goes to PROJECT/.sproutboat/build/sproutd/, where sproutd serve PROJECT finds it.
   With --out, DIR gets module.so, wrangler.jsonc and build.json (a folder of projects: DIR/NAME for each), which
   sproutd serve DIR serves anywhere. An assets.directory is copied into DIR too (at the same relative path when
-  inside the project, or by name with the output wrangler file rewritten when outside). --use-system-bun compiles with the bun on PATH (Bun $BUN_MIN or later)."
+  inside the project, or by name with the output wrangler file rewritten when outside). --use-system-bun compiles
+  with the bun on PATH (Bun $BUN_MIN or later)."
         exit 0 ;;
       -*) die "build: unknown option $1 (usage: sproutd build TARGET [--out DIR])" ;;
       *) targets=$targets$1$nl; shift ;;
