@@ -15,28 +15,11 @@ export const DOCS_SHA = "d723a5f45258449d98bbac8c9dd3e6dba4cf6ccd";
 /** pages under src/content/docs/workers/examples, minus index.mdx */
 const EXPECTED = 48;
 
-const out = resolve(process.argv[2] ?? (() => { throw new Error("usage: bun test/fetch-examples.ts OUT_DIR"); })());
-const cache = resolve(process.env.SPROUTD_EXAMPLES_CACHE ?? join(out, "..", "cloudflare-docs"));
-
 const git = (cwd: string, ...a: string[]) => {
   const p = Bun.spawnSync(["git", ...a], { cwd, stdout: "pipe", stderr: "pipe" });
   if (p.exitCode) throw new Error(`git ${a.join(" ")}: ${p.stderr.toString().slice(-600)}`);
   return p.stdout.toString().trim();
 };
-const atPinnedCommit = () => existsSync(join(cache, ".git")) && git(cache, "rev-parse", "HEAD") === DOCS_SHA;
-
-if (!atPinnedCommit()) {
-  rmSync(cache, { recursive: true, force: true });
-  mkdirSync(cache, { recursive: true });
-  git(cache, "init", "-q");
-  git(cache, "remote", "add", "origin", DOCS_REPO);
-  git(cache, "config", "core.sparseCheckout", "true");
-  git(cache, "sparse-checkout", "init", "--cone");
-  git(cache, "sparse-checkout", "set", "src/content/docs/workers/examples");
-  git(cache, "fetch", "-q", "--depth", "1", "origin", DOCS_SHA);
-  git(cache, "checkout", "-q", "FETCH_HEAD");
-  if (!atPinnedCommit()) throw new Error(`${cache} is not at ${DOCS_SHA}`);
-}
 
 type Block = { lang: string; code: string };
 function blocks(text: string): Block[] {
@@ -62,16 +45,41 @@ function pick(src: string): { code: string; ext: "js" | "ts" } | null {
   return null;
 }
 
-mkdirSync(out, { recursive: true });
-const dir = join(cache, "src/content/docs/workers/examples");
-const pages = readdirSync(dir).filter((f) => f.endsWith(".mdx") && f !== "index.mdx").sort();
-const written: string[] = [];
-for (const file of pages) {
-  const id = file.replace(/\.mdx$/, "");
-  const found = pick(readFileSync(join(dir, file), "utf8"));
-  if (!found) { console.error(`no handler in ${file}`); continue; }
-  writeFileSync(join(out, `${id}.${found.ext}`), found.code);
-  written.push(`${id}.${found.ext}`);
+/** Fetch the pinned pages into `cacheDir` and write the handlers to `outDir`. */
+export function fetchExamples(outDir: string, cacheDir?: string) {
+  const out = resolve(outDir);
+  const cache = resolve(cacheDir ?? process.env.SPROUTD_EXAMPLES_CACHE ?? join(out, "..", "cloudflare-docs"));
+  const atPinnedCommit = () => existsSync(join(cache, ".git")) && git(cache, "rev-parse", "HEAD") === DOCS_SHA;
+
+  if (!atPinnedCommit()) {
+    rmSync(cache, { recursive: true, force: true });
+    mkdirSync(cache, { recursive: true });
+    git(cache, "init", "-q");
+    git(cache, "remote", "add", "origin", DOCS_REPO);
+    git(cache, "config", "core.sparseCheckout", "true");
+    git(cache, "sparse-checkout", "init", "--cone");
+    git(cache, "sparse-checkout", "set", "src/content/docs/workers/examples");
+    git(cache, "fetch", "-q", "--depth", "1", "origin", DOCS_SHA);
+    git(cache, "checkout", "-q", "FETCH_HEAD");
+    if (!atPinnedCommit()) throw new Error(`${cache} is not at ${DOCS_SHA}`);
+  }
+
+  mkdirSync(out, { recursive: true });
+  const dir = join(cache, "src/content/docs/workers/examples");
+  const pages = readdirSync(dir).filter((f) => f.endsWith(".mdx") && f !== "index.mdx").sort();
+  const written: string[] = [];
+  for (const file of pages) {
+    const id = file.replace(/\.mdx$/, "");
+    const found = pick(readFileSync(join(dir, file), "utf8"));
+    if (!found) { console.error(`no handler in ${file}`); continue; }
+    writeFileSync(join(out, `${id}.${found.ext}`), found.code);
+    written.push(`${id}.${found.ext}`);
+  }
+  if (written.length !== EXPECTED) throw new Error(`extracted ${written.length} handlers, expected ${EXPECTED} at ${DOCS_SHA}`);
+  return { repo: DOCS_REPO, sha: DOCS_SHA, pages: pages.length, handlers: written.length, out };
 }
-if (written.length !== EXPECTED) throw new Error(`extracted ${written.length} handlers, expected ${EXPECTED} at ${DOCS_SHA}`);
-console.log(JSON.stringify({ repo: DOCS_REPO, sha: DOCS_SHA, pages: pages.length, handlers: written.length, out }));
+
+if (import.meta.main) {
+  const outArg = process.argv[2] ?? (() => { throw new Error("usage: bun test/fetch-examples.ts OUT_DIR"); })();
+  console.log(JSON.stringify(fetchExamples(outArg)));
+}
