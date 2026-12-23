@@ -2,7 +2,27 @@
 // take before it gives up with a message. Cheap: no outside network, and the timeout case talks
 // only to a loopback server that never answers.
 import { expect, test } from "bun:test";
-import { downloadAttempts, downloadPinnedArchive, downloadTimeoutMs, zigDownloadUrl, zigDownloadUrls } from "../build/deps";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import {
+  PORFFOR_PACKAGES_COMMIT,
+  downloadAttempts,
+  downloadPinnedArchive,
+  downloadTimeoutMs,
+  zigDownloadUrl,
+  zigDownloadUrls,
+} from "../build/deps";
+
+test("the workflows check out sproutboat/packages at PORFFOR_PACKAGES_COMMIT, not a moving branch", () => {
+  // CI and the repin workflow compare the vendored porffor-patched.json with the packages copy;
+  // a moving ref breaks both as soon as packages main takes a new Porffor series.
+  for (const file of ["ci.yml", "repin-native-host.yml"]) {
+    const text = readFileSync(join(import.meta.dir, "..", ".github", "workflows", file), "utf8");
+    const refs = [...text.matchAll(/repository: sproutboat\/packages\n(?:\s*#[^\n]*\n)*\s*ref: (\S+)/g)].map((m) => m[1]);
+    expect(refs.length).toBeGreaterThan(0);
+    for (const ref of refs) expect(`${file}: ${ref}`).toBe(`${file}: ${PORFFOR_PACKAGES_COMMIT}`);
+  }
+});
 
 test("Zig downloads from ziglang.org by default", () => {
   expect(zigDownloadUrl("zig-x86_64-linux-0.16.0", undefined)).toBe(

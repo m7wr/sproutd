@@ -20,3 +20,5 @@ Thanks for the pull request. See CONTRIBUTING.md for the quick start and checks.
 - [ ] I ran `bun run typecheck` and the relevant tests.
 - [ ] For Rust changes in `deploy/api-rs`, I ran `cargo fmt`, clippy and tests.
 - [ ] I did not edit generated files by hand.
+- [ ] Each commit is signed off with `git commit -s`, as CONTRIBUTING.md describes.
+- [ ] "Allow edits from maintainers" stays ticked, so a maintainer can push small fixes to this branch.

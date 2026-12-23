@@ -15,6 +15,7 @@ import http from "node:http";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { kitName } from "../build/kit";
+import { abiStrings, holds } from "./module-abi-strings";
 
 const ROOT = resolve(import.meta.dir, "..");
 const generation = resolve(process.argv[2] ?? "");
@@ -56,6 +57,18 @@ try {
     const c = run(["bun", "./compile", "--wrangler", join(ROOT, "test/fixtures/queue-class", name, "wrangler.jsonc"), "--out", join(out, name), "--cache", cache], kit);
     check(`the ${name} consumer compiles`, c.status === 0 && existsSync(join(out, name, "module.so")), c.out.slice(-400));
     if (c.status !== 0) throw new Error("compile");
+  }
+
+  // sproutd#200: `sproutd serve` holds an app whose module.so is for another runtime ABI, by the 64-digit ABI string both files carry
+  // (src/module-abi.h). On the real files of this build: the runtime holds exactly one, the manifest's, and a module the kit compiled holds
+  // it too. A compiler or linker change that hid the string would turn that check into "unknown" with no sign; this fails instead.
+  const abi = String(JSON.parse(readFileSync(join(generation, "manifest.json"), "utf8")).abi ?? "");
+  const runtimeAbi = abiStrings(readFileSync(join(generation, "native-host", "module-a.so")));
+  check("the runtime (module-a.so) holds exactly one ABI string, the manifest's", runtimeAbi.length === 1 && runtimeAbi[0] === abi, `${JSON.stringify(runtimeAbi)} manifest ${abi}`);
+  for (const name of APPS) {
+    const bytes = readFileSync(join(out, name, "module.so"));
+    const strings = abiStrings(bytes);
+    check(`the compiled ${name} module.so holds the runtime's ABI string`, strings.includes(abi) && holds(bytes, abi), JSON.stringify(strings));
   }
 
   const rt = join(work, "rt");

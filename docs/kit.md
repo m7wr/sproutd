@@ -45,7 +45,7 @@ compile --wrangler <file> --out <dir> [--cache <dir>]
 | Exit | Meaning |
 | --- | --- |
 | 0 | `--out` holds `module.so`, `wrangler.jsonc` and `build.json`, as `sproutboat build --target sproutd --out` writes them, and `inputs` (below) |
-| 2 | **Refused**, nothing written. One JSON object per line on stderr: `{"reason": "...", "field": "..."}`. `field` is the wrangler field (`hyperdrive`, `durable_objects`, `assets.directory`, `main` …), `kit` for a tampered kit, or `arguments` |
+| 2 | **Refused**, nothing written. One JSON object per line on stderr: `{"reason": "...", "field": "..."}`. `field` is the wrangler field (`hyperdrive`, `durable_objects`, `assets.directory`, `main` …), `wrangler` for a wrangler file that cannot be read, `abi` for an app that would change the shared runtime, `compile` for a compile failure, `kit` for a tampered kit, or `arguments` |
 | other | A crash, or a compile that hit its time limit (it says so and is worth one retry) |
 
 `inputs` lists the files the app's bundle read that the front command's source hash does not walk from the
@@ -125,7 +125,7 @@ Two consequences worth knowing:
   older or missing `compatibility_date` is raised to `WORKERS_COMPAT_FLOOR`
   (2026-11-22 today), because a Wrangler file always runs with
   Workers-compatible behaviour, and a later date is kept. The compile says so on
-  stderr, in the CLI's own words:
+  stderr, in the CLI's own words, after the wrangler file's path (`wrangler.jsonc: `):
   `compat: 2026-11-17 is Cloudflare's date: the build uses 2026-11-22, so handlers get (request, env, ctx) as on Workers`,
   or `compatibility_date: not set: using 2026-11-22 (Wrangler also picks a date for you)`.
   The value is read out of the CLI's pinned `wrangler-config.ts` when the kit is
@@ -134,15 +134,16 @@ Two consequences worth knowing:
   2.9 GiB** of process-tree RSS while it compiles; a plain app at about 1 GiB.
   Budget 2.5 GB per concurrent compile, and prefer one at a time.
 
-`--cache <dir>` moves the kit's cache (Zig, the BearSSL headers, the admission
-results and the scratch tree of a failed compile) out of the kit directory. The
-default is `<kit>/.zig/`, so the kit must be writable unless `--cache` is given.
+`--cache <dir>` moves the kit's cache (Zig, the BearSSL headers and the admission
+results) out of the kit directory. The
+default is `<kit>/.zig/`, so the kit must be writable unless `--cache` is given. The scratch tree of a failed compile
+is kept in the system's temporary directory whatever `--cache` says.
 
 ## What is in it
 
 ```
 sproutd-kit-<version>/
-  manifest.json      { version, abi, generationDigests, runtime, hostTargets, files: { path: sha256 } }
+  manifest.json      { version, abi, target, generationDigests, runtime, hostTargets, files: { path: sha256 } }
   compile            the entry (kit/compile.ts; run it with bun)
   LICENSE, NOTICE    how the kit may be copied: sproutd's Apache-2.0 text, and the notices of the
                      third-party code inside (Porffor, BearSSL, and the runtime files from the
@@ -214,6 +215,7 @@ across hosts depends on the toolchains and is not claimed.
 {
   "version": "2026.12.22",
   "abi": "3e9dad53…",
+  "target": "…",
   "generationDigests": { "abi": "…", "module-a.so": "…", "libsprout-native.so": "…", "native-host": "…" },
   "runtime": "bun>=1.3",
   "hostTargets": ["linux-x64", "linux-arm64", "macos-arm64", "macos-x64"],

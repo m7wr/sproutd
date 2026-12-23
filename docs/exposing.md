@@ -23,8 +23,8 @@ sandbox, it is not multi-tenant, and apps run as your user.
 
 ## Name the public host in `routes`
 
-An app is reached by the names in its wrangler `routes`. Without `routes`, an app is `NAME.localhost` only. Setting
-`routes` turns `NAME.localhost` off (checked: `Host: NAME.localhost` answered 404 once the app had a `routes` entry), so list every name the app should answer to:
+An app is reached by the names in its wrangler `routes`. Without `routes` (or `route`), an app is `NAME.localhost` only, unless the file sets `workers_dev: false`. Setting
+`routes` turns `NAME.localhost` off unless the file sets `workers_dev: true` (checked: `Host: NAME.localhost` answered 404 once the app had a `routes` entry), so list every name the app should answer to:
 
 ```jsonc
 {
@@ -35,8 +35,8 @@ An app is reached by the names in its wrangler `routes`. Without `routes`, an ap
 }
 ```
 
-Each app needs its own host name. A route is `HOST` or `HOST/PREFIX`; wildcard host names, ports, schemes and a `*` in the
-path are refused (operations.md, section 6, "Routing").
+Each app needs its own host name. A route is `HOST` or `HOST/PREFIX`; wildcard host names, ports, schemes and a `*` anywhere in the
+path but at its end are refused (operations.md, section 6, "Routing").
 
 ## The proxy must keep the Host header
 
@@ -96,19 +96,30 @@ On a self-hosted box, an app reaches a database or an internal API by its privat
 `connect()` from `cloudflare:sockets` (compatibility date 2026-11-17 or later). There is no VPC or tunnel layer between
 the app and the address. These are the facts checked on a boat VM with sproutd 2026.12.18 (the egress and wrangler-field source did not
 change between that tag and main at 351a132), with one listener bound on the VM and one on a second private address.
+The refusal hint, the host's log line for a refused connection and the start line for the VPC fields below are those of the
+sproutd that follows 2026.12.18: they come from its source and its tests, not from that VM run.
 
 - **The default refuses private addresses.** `fetch()` to a loopback, private or reserved address fails with
   `fetch() refused: 10.99.0.2 resolves to 10.99.0.2, a private or reserved address (10.0.0.0/8). An operator can allow it
-  with SB_EGRESS_ALLOW=10.99.0.2`. Checked: `127.0.0.1`, `localhost`, `[::1]`, `10.x`, `172.17.x` and `192.168.x`
+  with the config line 'egress-allow 10.99.0.2' (under sproutd serve, in a file in STATE/serve.conf.d/, then restart)`.
+  Earlier versions ended the text with `SB_EGRESS_ALLOW=10.99.0.2`, a variable that changes nothing when set in the
+  environment of `sproutd serve` (see `egress-allow` below). Checked: `127.0.0.1`, `localhost`, `[::1]`, `10.x`, `172.17.x` and `192.168.x`
   addresses. The same default refuses port 25, and refuses this machine's own public address except on ports 80 and 443.
 - **`connect()` is refused by the same default, with a shorter message.** `connect()` to `127.0.0.1:5432` and to a
   private address fails with `Error: proxy request failed, cannot connect to the specified address`. The message does
-  not name the egress rule, and nothing was written to the app's log.
+  not name the egress rule, and nothing is written to the app's log. The host writes one line to its own standard error
+  for a refused outbound connection, from `connect()` or `fetch()`: `egress: app NAME: outbound connection to HOST:PORT
+  refused by the private-address rule: ...`, with the reason the app was told and what an operator can change. The rule
+  is `private-address`, `port-25`, `own-address`, `own-address-unknown`, `rate`, `setup` or `pool`. The `port-25` and
+  `own-address` lines name the `egress-allow ADDRESS` config line (`own-address` also `egress-deny`), and the `rate`,
+  `setup` and `pool` lines say there is no config word for them. A repeat for the same app and rule is held back for a
+  while, and the next line ends with `(N more refused since the last line)`. The app's own request log line is not changed.
 - **Allow an address with `egress-allow`.** `egress-allow ADDRESS[,ADDRESS]` (or `*`) is a line of the daemon's config.
   `sproutd serve` writes its own config to `STATE/serve.conf` at every start, so put the line in a drop-in file beside it,
   `STATE/serve.conf.d/egress.conf` (mode 0600 here), and restart `sproutd
   serve`. Checked this way: `fetch()` and `connect()` reached listed addresses. Setting `SB_EGRESS_ALLOW` in the
-  environment of `sproutd serve`, as the refusal text says, did not change anything: `fetch()` was still refused.
+  environment of `sproutd serve`, as the refusal text of earlier versions said, did not change anything: `fetch()` was
+  still refused.
 - **A listed address skips the other egress rules too.** Checked: this machine's own public IPv6 address on port 9102
   answered once it was listed, and port 25 on a listed address was no longer refused (the connection failed only because
   nothing listened there).
@@ -120,11 +131,13 @@ change between that tag and main at 351a132), with one listener bound on the VM 
   Not checked: TLS to the database, a database on another machine, a connection pool, long-lived connections.
 - **`vpc_services` and `vpc_networks` bindings are not implemented.** `sproutd build` refuses a wrangler file that declares
   either (``vpc_services: sproutd has no engine for `vpc_services` ...``, exit 1). `sproutd serve` accepts an app that is
-  compiled already and names one, says once at start with `--verbose` that the field is declared and the daemon has no
-  engine for it, and the binding is undefined in the app: `env.VPC` has type `undefined`, `Object.keys(env)` is empty, and
-  `env.VPC.fetch(...)` throws `TypeError: Cannot get property of null`. An uncaught one is a 500 `Internal Server Error`
-  with `Uncaught (in fetch) TypeError: Cannot get property of null` in the app's log. Neither text names the field.
-  Cloudflare's `hyperdrive` field behaves the same way.
+  compiled already and names one, and says at every start, without `--verbose`, once for each field, that the field is
+  declared and the daemon has no engine for it (``APP: `vpc_services` is declared, and this daemon has no engine for it:
+  the binding is undefined in the app``). The binding is undefined in the app: `env.VPC` has type `undefined`,
+  `Object.keys(env)` is empty, and `env.VPC.fetch(...)` throws `TypeError: Cannot get property of null`. An uncaught one
+  is a 500 `Internal Server Error` with `Uncaught (in fetch) TypeError: Cannot get property of null` in the app's log.
+  Neither of those texts names the field, which is why the start line does.
+  Cloudflare's `hyperdrive` field behaves the same way, except that its start line comes only with `--verbose`.
 
 ## Limits
 
