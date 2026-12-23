@@ -1768,13 +1768,14 @@ test("build --out with an inside assets.directory refuses non-sproutd folders, h
   expect(overlap.err).toContain("has static assets");
   expect(existsSync(join(app, "public/public"))).toBe(false);
 
-  // --out equal to the project itself: assets are already in place (nothing to copy, no marker written to source, no note).
+  // --out equal to the project itself: refused before anything is copied or written (no marker in source, no note).
   const sameApp = project(l.dir, "sameapp");
   mkdirSync(join(sameApp, "public"), { recursive: true });
   writeFileSync(join(sameApp, "public/index.html"), "<h1>same</h1>");
   writeFileSync(join(sameApp, "wrangler.jsonc"), `{ "name": "sameapp", "main": "src/index.js", "assets": { "directory": "./public" } }\n`);
   const sameOut = run(l, ["build", "./sameapp", "--out", "./sameapp"]);
-  expect(sameOut.code).toBe(0);
+  expect(sameOut.code).not.toBe(0);
+  expect(sameOut.err).toContain("project folder itself");
   expect(sameOut.err).not.toContain("has static assets");
   expect(readFileSync(join(sameApp, "public/index.html"), "utf8")).toBe("<h1>same</h1>");
   expect(existsSync(join(sameApp, "public/.sproutd-assets-copy"))).toBe(false);
