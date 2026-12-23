@@ -20,6 +20,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ent
 
 ## [Unreleased]
 
+### Changed
+
+- `sproutd serve` takes the limit ranges the daemon takes: `--cpu-ms` 10 to 600000, `--wall-ms` 100 to 600000 and `--memory-mb` 8 to 4096. It took 1 to 600000, 1 to 3600000 and 1 to 65536, and the daemon refused the values outside the daemon's ranges at its start. A value outside the range is now refused at the command line, and the message names the flag, the value given and the range.
+
+### Fixed
+
+- One app that cannot run no longer stops the others (#200). `sproutd serve` serves every project that compiles and names each one that did not, with what to do: a project that keeps an earlier build has it served if this sproutd can run it, one with none is not served. A compile killed by a signal is that project's failure too. It exits 1 only when nothing can be served. An app built by another sproutd version (another runtime ABI, read from its `module.so`, so modules built by 2026.12.14 and 2026.12.18 are covered too) is no longer started only to fail with `status=134`: it is skipped with a line that names the app, both ABIs and the command to run (`sproutd build`, or `sproutboat deploy --host` for a deployed release). When such a module replaces one that was serving, the one serving stays.
+- The service `sproutd service install` writes now has `OOMPolicy=continue`. When the kernel kills one process of it for memory (for example the compile of one large app), the other apps stay up. Before, systemd stopped the whole service and restarted it every 2 s. Run `sproutd service install` again to update an installed service.
+- `sproutd build --out DIR` now copies an `assets.directory` that is inside the project too, to the same relative path under `DIR` (`./public` becomes `DIR/public`), so `sproutd serve DIR` finds it on another machine. Before, only a directory outside the project was copied, and serving the output folder skipped the app for the missing directory. The copy carries the `.sproutd-assets-copy` marker, as the copy of an outside directory does. The output wrangler file is rewritten only when its value would not resolve from `DIR` (an absolute path, a symlink or a `..` segment), and then only that one value changes. With `--out` a folder inside the project (`--out ./app/dist`), the copy goes to `./app/dist/public`, and an assets folder that already sits under `--out` is copied once more beneath it. With `--out` equal to the project, nothing is copied. A build now stops with "refusing to replace" when the target in `--out` is a folder that sproutd did not make, such as an assets copy made by hand (the workaround from issue #4): remove that copy step, or build into a clean folder.
+
 ## [2026.12.18] - 2026-12-18
 
 ### Added

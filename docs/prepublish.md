@@ -13,8 +13,8 @@ bun build/prepublish-check.ts --skip-deny
 bun build/prepublish-check.ts --moved-json path/to/MOVED.json
 ```
 
-Exit codes: `0` all checks pass, `1` at least one check failed, `2` is not
-used yet (a missing tool is reported as a failed check so the report is
+Exit codes: `0` all checks pass, `1` at least one check failed, `2` only when `--moved-json` is
+given without a file argument (a missing tool is reported as a failed check so the report is
 uniform).
 
 ## What it checks
@@ -27,8 +27,8 @@ uniform).
    variant or a file in a deeper or `out/` directory is caught too. Names such
    as `*hostile*`, `*quota*`, `proof-native-*`, `data-helper-*`,
    `sandbox-hardened*`, `NNN-*.md`, `architecture-review*` and `*red-team*` fail
-   in any case, and so does a symlink. Only the top-level `out/` and
-   `node_modules/` are skipped. With `--moved-json` the gate also fails when a
+   in any case, and so does a symlink. Only the top-level `.git/`, `out/`,
+   `node_modules/` and `deploy/api-rs/target/` are skipped. With `--moved-json` the gate also fails when a
    path in that file exists or its hashes are missing from the script's lists,
    so the lists cannot drift. `test/prepublish-check.test.ts` covers these cases;
    CI runs both on every pull request (the `Pre-publish gate` job).
@@ -65,14 +65,14 @@ install -m755 /tmp/cargo-deny-0.22.3-x86_64-unknown-linux-musl/cargo-deny /usr/l
 ```
 
 On macOS the same release is `gitleaks_8.30.1_darwin_arm64.tar.gz` (or
-`darwin_x64`). Pin both versions in CI when the gate is wired there.
+`darwin_x64`). CI installs both at these versions in the `Pre-publish gate` job, each checked against its SHA-256.
 
 ## Limits
 
 - History is not scanned. Run gitleaks over history separately if a branch is
   ever published in place (the fresh-repo cut has no history).
 - `cargo deny` runs the licence check only. Advisories and duplicate-version
-  bans run in a normal CI job and are outside the pre-publish gate; `deny.toml` still records
+  bans are outside the pre-publish gate and no CI job runs them (run `cargo deny check` by hand); `deny.toml` still records
   the ban policy so a full `cargo deny check` behaves the same way.
 - The corpora check verifies the fetch-and-pin design and the recorded
   licences; it cannot read the upstream licence at the pin. That stays a

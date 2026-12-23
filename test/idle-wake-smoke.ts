@@ -6,9 +6,11 @@
 //
 // idle  IDLE_APPS apps (default 50) each asked once, then left alone. After a settle (the worker's fast window is 3 s), each worker's
 //       scheduling count (/proc/PID/schedstat) is read over IDLE_S seconds. An idle worker used to wake twice a second (the 500 ms quiet tick,
-//       uWS's 1 s Date timer lined up with it, and uSockets' 4 s sweep); it now wakes about 0.45 times a second (the quiet tick at 5 s, and
-//       the sweep). Fails when the median worker wakes more than once a second. Then each app is asked again: an idle worker still answers
-//       at once (its slow tick is not in the request path).
+//       uWS's 1 s Date timer lined up with it, and uSockets' 4 s sweep); it now wakes about 0.2 times a second (only the quiet tick, at 5 s:
+//       the Date timer and the sweep are disarmed in a worker, which has no uWS socket). Fails when the median worker wakes more than once
+//       a second. It also reads every timerfd the workers hold (/proc/PID/fdinfo) and fails when one repeats every 4 s (the sweep); the
+//       frontend, which does serve sockets, must still hold one (that proves the probe reads the right thing). Then each app is asked
+//       again: an idle worker still answers at once (its slow tick is not in the request path).
 // tail  WAKE_APPS apps (default 600), reap-ms REAP_MS (default 300), the daemon pinned to one CPU and the client off it. Every app is asked
 //       once, paced PACE_MS apart (default 2.5, the release benchmark's rate), so apps go idle while the pass still runs and every 100 ms tick
 //       finds a batch to reap; once all are asleep, the same paced pass again, timed. Before the fix a tick stopped its whole batch at once and
@@ -30,7 +32,7 @@
 //       not twenty.
 // Exit status 1 when any check fails; the last line is a JSON summary with the measurements.
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
-import { existsSync, mkdirSync, openSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, openSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import net from "node:net";
 import { cpus } from "node:os";
@@ -118,6 +120,21 @@ const ask = (port: number, i: number, path = "/") => new Promise<{ status: numbe
 // Worker PIDs from the admin socket (`app ID pid:N ...`); an app whose worker is stopped says asleep.
 const workerPids = async (d: Daemon) => (await d.admin("list")).split("\n").map((l) => /^app \S+ pid:(\d+)/.exec(l)?.[1]).filter(Boolean).map(Number);
 const sched = (pid: number) => { try { const [run, , slices] = readFileSync(`/proc/${pid}/schedstat`, "utf8").trim().split(" ").map(Number); return { run: run!, slices: slices! }; } catch { return null; } };
+// The repeat interval, in ms, of every timerfd a process holds (/proc/PID/fdinfo says "it_interval: (SECONDS, NANOSECONDS)" for a timerfd;
+// a disarmed one says (0, 0)). null when the process's fd directory cannot be read.
+const timerIntervalsMs = (pid: number): number[] | null => {
+  let fds: string[];
+  try { fds = readdirSync(`/proc/${pid}/fd`); } catch { return null; }
+  const out: number[] = [];
+  for (const fd of fds) {
+    try {
+      const m = /^it_interval:\s*\((\d+),\s*(\d+)\)/m.exec(readFileSync(`/proc/${pid}/fdinfo/${fd}`, "utf8"));
+      if (m) out.push(Number(m[1]) * 1000 + Number(m[2]) / 1e6);
+    } catch { /* the fd closed while reading, or it is not readable: not counted */ }
+  }
+  return out;
+};
+const SWEEP_MS = 4000;  // uSockets' LIBUS_TIMEOUT_GRANULARITY (4 s) is the sweep timer's repeat interval
 const children = (pid: number) => { try { return readFileSync(`/proc/${pid}/task/${pid}/children`, "utf8").trim().split(/\s+/).filter(Boolean).map(Number); } catch { return []; } };
 
 async function idlePart() {
@@ -128,6 +145,13 @@ async function idlePart() {
     await sleep(SETTLE_S * 1000);
     const pids = await workerPids(d);
     const front = d.proc.pid!, fork = children(front)[0] ?? 0;
+    // The sweep: the frontend serves uWS sockets and keeps uSockets' 4 s timer (the probe's control); a worker has none and must not.
+    const frontTimers = timerIntervalsMs(front), workerTimers = pids.map((p) => ({ pid: p, ms: timerIntervalsMs(p) }));
+    const unreadable = workerTimers.filter((w) => w.ms === null).length;
+    const withSweep = workerTimers.filter((w) => w.ms?.includes(SWEEP_MS)).map((w) => w.pid);
+    results.timers = { frontendIntervalsMs: frontTimers, workersWithSweep: withSweep.length, workersUnreadable: unreadable, firstWorkerIntervalsMs: workerTimers[0]?.ms ?? null };
+    check("the frontend holds the 4 s sweep timer (the probe reads timerfds)", !!frontTimers?.includes(SWEEP_MS), frontTimers ?? "fd directory unreadable");
+    check("no worker holds the 4 s sweep timer", unreadable === 0 && withSweep.length === 0, { withSweep: withSweep.slice(0, 5), unreadable });
     const before = new Map([front, fork, ...pids].map((p) => [p, sched(p)]));
     const t0 = performance.now();
     await sleep(IDLE_S * 1000);

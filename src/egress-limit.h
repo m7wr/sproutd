@@ -17,6 +17,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -45,6 +46,38 @@ struct Bucket {
   }
 };
 
+// The rule that refused a connect(), for the host's log line (refusal_log below).
+enum class Rule {Private,Smtp,Own,OwnUnknown,Rate,Setup,Pool};
+constexpr int RULES=7;
+inline const char* rule_name(Rule rule){
+  switch(rule){
+    case Rule::Private:return "private-address";
+    case Rule::Smtp:return "port-25";
+    case Rule::Own:return "own-address";
+    case Rule::OwnUnknown:return "own-address-unknown";
+    case Rule::Rate:return "rate";
+    case Rule::Setup:return "setup";
+    case Rule::Pool:return "pool";
+  }
+  return "unknown";
+}
+
+// One log line per app and rule at most every LOG_EVERY seconds: an app that retries a refused connect() in a loop writes one line a minute
+// for that rule, with a count of the refusals it did not write. Called from the frontend's thread and from the connect threads.
+constexpr double LOG_EVERY=60;
+struct RefusalLog {
+  std::mutex lock;
+  bool seen[RULES]={};double last[RULES]={};uint64_t held[RULES]={};
+  // True when a line is due for RULE at NOW (monotonic seconds); MORE is then how many refusals of that rule went unwritten since the last line.
+  bool due(Rule rule,double now,uint64_t& more){
+    const int i=(int)rule;
+    std::lock_guard<std::mutex> guard(lock);
+    if(seen[i] && now-last[i]<LOG_EVERY){held[i]++;return false;}
+    seen[i]=true;last[i]=now;more=held[i];held[i]=0;
+    return true;
+  }
+};
+
 // What the frontend counts for one app: cumulative since the daemon started, written by the frontend's thread and by the connect
 // threads, read by `stats`.
 struct Meter {
@@ -52,6 +85,7 @@ struct Meter {
   std::atomic<int> setup{0};
   std::atomic<bool> changed{false};
   Bucket bucket;  // the frontend's thread only
+  RefusalLog refusals;  // which refusals the host has written a line for
   // One more connection in setup unless the app has SETUP_MAX of them already.
   bool enter(){
     int now=setup.fetch_add(1)+1;
@@ -145,6 +179,32 @@ inline std::string refusal_own_unknown(int port){
 }
 inline std::string refusal_own(const std::string& host,const std::string& ip,int port){
   return "fetch() refused: "+host+" resolves to "+ip+", an address of this platform; only ports 80 and 443 can be reached there, not "+std::to_string(port);
+}
+// The runtime's text for a private address ends with a hint to set SB_EGRESS_ALLOW=ADDRESS. A daemon takes that from its config line `egress-allow` and
+// sets the variable itself (an operator's own environment changes nothing, and `sproutd serve` writes its config again at every start), so the hint names the
+// config line. A text without that hint comes back as it was.
+inline std::string operator_hint(const std::string& text){
+  static const char marker[]=" An operator can allow it with SB_EGRESS_ALLOW=";
+  const size_t at=text.find(marker);
+  if(at==std::string::npos)return text;
+  const std::string list=text.substr(at+sizeof(marker)-1);
+  if(list.empty() || list.find_first_of(" \n")!=std::string::npos)return text;
+  return text.substr(0,at)+" An operator can allow it with the config line 'egress-allow "+list+"' (under sproutd serve, in a file in STATE/serve.conf.d/, then restart)";
+}
+// The host's log line for a refused outbound connection (what a worker's connect() or fetch() asks for; the frontend cannot tell them apart): the app, the destination as the app gave it (the frontend has checked its characters), the rule
+// that refused, the reason the app was told (TEXT, without its "fetch() refused: " start) and what an operator can change. The app's request
+// log line is not touched. No request data: only the destination, which the refusal text names too. MORE: refusals of this rule not written since the last line.
+inline std::string refusal_log(const std::string& app,const std::string& host,int port,Rule rule,const std::string& text,uint64_t more){
+  static const char start[]="fetch() refused: ";
+  const std::string why=text.compare(0,sizeof(start)-1,start)==0?text.substr(sizeof(start)-1):text;
+  std::string hint;
+  if(rule==Rule::Smtp)hint=". An address on the config line 'egress-allow ADDRESS' skips this rule (under sproutd serve, in a file in STATE/serve.conf.d/, then restart)";
+  else if(rule==Rule::Own)hint=". An address on the config line 'egress-allow ADDRESS' skips this rule (under sproutd serve, in a file in STATE/serve.conf.d/, then restart); the addresses that count as this platform's own come from this host's interfaces and the config line 'egress-deny'";
+  else if(rule==Rule::Rate || rule==Rule::Setup || rule==Rule::Pool)hint=". This is a fixed limit of the daemon: there is no config word for it";
+  std::string line="egress: app "+app+": outbound connection to "+host+":"+std::to_string(port)+" refused by the "+rule_name(rule)+" rule: "+why+hint
+    +(more?" ("+std::to_string(more)+" more refused since the last line)":"");
+  std::replace(line.begin(),line.end(),'\n',' ');  // as egress_answer does: one refusal is one line
+  return line;
 }
 inline std::string refusal_rate(){
   return "fetch() refused: this app is opening connections too fast (at most "+std::to_string((int)RATE)+" a second, bursts of "+std::to_string((int)BURST)+"). Retry shortly";

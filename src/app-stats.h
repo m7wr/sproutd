@@ -97,7 +97,8 @@ inline std::string counters_json(const Counters& c){
 template<class Esc> std::string events_json(const std::deque<Event>& ring,Esc esc){
   std::string o="[";bool first=true;
   for(const auto& e:ring){
-    if(!first)o+=',';first=false;
+    if(!first)o+=',';
+    first=false;
     char ms[32];snprintf(ms,sizeof(ms),"%.1f",e.ms);
     o+="{\"seq\":"+std::to_string(e.seq)+",\"at\":"+std::to_string(e.at_ms)+",\"status\":"+std::to_string(e.status)+",\"outcome\":"+esc(e.outcome)+",\"ms\":"+ms+",\"msg\":"+esc(e.message)+"}";
   }

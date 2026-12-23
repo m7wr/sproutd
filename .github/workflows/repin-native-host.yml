@@ -63,7 +63,8 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           repository: sproutboat/packages
-          ref: main
+          # Follows PORFFOR_PACKAGES_COMMIT in build/deps.ts (test/deps-download.test.ts keeps the two in step).
+          ref: 0445b7fac1267d891d7bd86051ff10a95edc2715
           path: .sproutboat-packages
           sparse-checkout: packages/toolchain/vendor
           persist-credentials: false

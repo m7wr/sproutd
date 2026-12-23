@@ -105,6 +105,11 @@ int main() {
     std::string e;
     check(read("{\"name\": \"a\", \"limits\": {\"cpu_ms\": 50}}", c, e) && c.cpu_ms == 50, "limits.cpu_ms", e);
     check(!read("{\"name\": \"a\", \"limits\": {\"cpu_ms\": 0}}", c, e), "cpu_ms 0 is refused");
+    // The daemon's range (10 to 600000, src/limit-ranges.h): a value below it would stop the daemon at its start, so the file is refused here.
+    check(!read("{\"name\": \"a\", \"limits\": {\"cpu_ms\": 9}}", c, e) && e.find("limits.cpu_ms") != std::string::npos && e.find("from 10 to 600000") != std::string::npos, "cpu_ms 9 is refused, naming the range", e);
+    check(read("{\"name\": \"a\", \"limits\": {\"cpu_ms\": 10}}", c, e) && c.cpu_ms == 10, "cpu_ms 10 is taken", e);
+    check(read("{\"name\": \"a\", \"limits\": {\"cpu_ms\": 600000}}", c, e) && c.cpu_ms == 600000, "cpu_ms 600000 is taken", e);
+    check(!read("{\"name\": \"a\", \"limits\": {\"cpu_ms\": 600001}}", c, e), "cpu_ms 600001 is refused");
     check(!read("{\"name\": \"a\", \"limits\": {\"cpu_ms\": \"50\"}}", c, e), "cpu_ms must be a number");
     check(read("{\"name\": \"a\", \"limits\": {\"subrequests\": 5}}", c, e) && c.cpu_ms == -1, "other limits are ignored", e);
     check(read("{\"name\": \"a\", \"services\": [{\"binding\": \"AUTH\", \"service\": \"Auth-Svc\"}]}", c, e, "folder", {true}) && join(c.services) == "AUTH=auth-svc", "a service binding", e + join(c.services));
@@ -112,6 +117,7 @@ int main() {
     check(!read("{\"name\": \"a\", \"services\": [{\"binding\": \"AUTH\", \"service\": \"auth\", \"entrypoint\": \"Admin\"}]}", c, e, "folder", {true}) && e.find("services.AUTH.entrypoint") != std::string::npos && e.find("not supported") != std::string::npos, "a service binding naming an entrypoint is refused, not sent to the default export", e);
     check(!read("{\"name\": \"a\", \"services\": [{\"binding\": \"AUTH\", \"service\": \"auth\", \"props\": {\"x\": 1}}]}", c, e, "folder", {true}) && e.find("services.AUTH.props") != std::string::npos, "a service binding with props is refused", e);
     check(read("{\"name\": \"a\", \"ai\": {\"binding\": \"AI\"}, \"vectorize\": []}", c, e) && c.notes.size() == 2, "unsupported bindings are noted", join(c.notes));
+    check(read("{\"name\": \"a\", \"vpc_services\": [{\"binding\": \"VPC\", \"service_id\": \"x\"}], \"vpc_networks\": [{\"binding\": \"NET\", \"tunnel_id\": \"y\"}], \"hyperdrive\": []}", c, e) && c.alerts.size() == 2 && c.alerts[0].find("`vpc_services` is declared, and this daemon has no engine for it") != std::string::npos && c.alerts[1].find("`vpc_networks`") != std::string::npos && c.notes.size() == 1 && c.notes[0].find("hyperdrive") != std::string::npos, "vpc_services and vpc_networks are alerts (said without --verbose), the other unsupported fields stay notes", join(c.alerts) + " | " + join(c.notes));
     check(read("{\"name\": \"a\", \"kv_namespaces\": [{\"binding\": \"K\", \"id\": \"x\"}], \"vars\": {\"A\": \"b\"}, \"compatibility_date\": \"2026-01-01\", \"main\": \"src/index.ts\"}", c, e) && c.notes.empty(), "the usual keys are quiet", join(c.notes));
     check(read("{\"name\": \"a\", \"triggers\": {\"crons\": [\"* * * * *\", \"0 3 * * *\"]}}", c, e) && c.notes.empty() && join(c.crons) == "* * * * * 0 3 * * *", "cron triggers are read, and quiet", join(c.notes));
     check(read("{\"name\": \"a\", \"env\": {\"staging\": {}}}", c, e) && c.notes.size() == 1, "env sections are noted", join(c.notes));
@@ -141,6 +147,44 @@ int main() {
     check(read("{\"name\": \"a\", \"limits\": {\"cpu_ms\": 10, \"subrequests\": 5}}", c, e) && c.notes.size() == 1 && c.notes[0].find("limits.subrequests") != std::string::npos, "an unapplied limit is said", join(c.notes));
     check(read("{\"name\": \"a\", \"browser\": {\"binding\": \"B\"}, \"workflows\": []}", c, e) && c.notes.size() == 2 && c.notes[0].find("no engine") != std::string::npos, "a product with no engine is noted", join(c.notes));
     check(nearest_field("ab").empty() && nearest_field("zzzzzz").empty(), "no suggestion for a short or a far word");
+    // Feed every row of field_table() to read_wrangler. Fields that validate their value shape
+    // (name, routes, route, workers_dev, assets) get a minimal valid value; the rest take `{}`
+    // (or `[]` for array-typed P fields).
+    struct Sample { const char* name; const char* value; };
+    const Sample samples[] = {
+      {"name", "\"a\""},
+      {"routes", "[]"},
+      {"route", "\"a.test/*\""},
+      {"workers_dev", "true"},
+      {"assets", "{\"directory\": \"public\"}"},
+      {"services", "[]"},
+      {"analytics_engine_datasets", "[]"},
+    };
+    auto sample_value = [&](const char* name) -> const char* {
+      for (const Sample& s : samples) if (strcmp(s.name, name) == 0) return s.value;
+      return "{}";
+    };
+    for (const FieldRow& r : field_table()) {
+      check(find_field(r.name) == &r, "find_field returns the row", r.name);
+      const std::string doc = std::string("{\"") + r.name + "\": " + sample_value(r.name) + "}";
+      e.clear();
+      if (r.kind == 'B' || r.kind == 'H') {
+        check(read(doc, c, e) && c.notes.empty(), "B/H field accepted quietly", std::string(r.name) + ": " + e + join(c.notes));
+      } else if (r.kind == 'U' && (!strcmp(r.name, "vpc_services") || !strcmp(r.name, "vpc_networks"))) {
+        check(read(doc, c, e) && c.notes.empty() && c.alerts.size() == 1 && c.alerts[0].find(r.name) != std::string::npos, "U field with no engine accepted with an alert naming it", std::string(r.name) + ": " + e + join(c.alerts) + join(c.notes));
+      } else if (r.kind == 'U') {
+        check(read(doc, c, e) && c.notes.size() == 1 && c.notes[0].find(r.name) != std::string::npos, "U field accepted with note naming it", std::string(r.name) + ": " + e + join(c.notes));
+      } else if (r.kind == 'P') {
+        check(!read(doc, c, e) && e.find(r.name) != std::string::npos, "P field refused without --experimental", std::string(r.name) + ": " + e);
+        e.clear();
+        check(read(doc, c, e, "folder", experimental), "P field accepted with --experimental", std::string(r.name) + ": " + e);
+      } else if (r.kind == 'S') {
+        check(read(doc, c, e), "S field accepted with minimal value", std::string(r.name) + ": " + e);
+      }
+      const std::string bad = std::string(r.name) + "x";
+      e.clear();
+      check(!read("{\"" + bad + "\": {}}", c, e) && e.find("unknown field") != std::string::npos && e.find(bad) != std::string::npos, "unknown suffix refused", bad + ": " + e);
+    }
   }
   // assets: the block the frontend serves from. The working parts need no --experimental; the half-working subfields do.
   {

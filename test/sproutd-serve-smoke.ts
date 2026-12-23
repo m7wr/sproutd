@@ -11,17 +11,21 @@
 // Section 15: an app's own listen port (wrangler dev.port) beside hostname routing: two apps on two ports and one by hostname, a clash, a privileged port and the main
 // port refused (a warning on the reload row: the app is deployed all the same), the main port (an info line, no listener), a reload that adds, moves and removes ports,
 // keep-alive connections, a restart, a port another program holds and the public-bind warning.
+// Section 14b: an app built for another runtime ABI (sproutd#200): the stand-in runtime carries an ABI string, and a module that holds another one is held by name,
+// with no worker, the reason on reload by its id, and an earlier release still answering after a switch of current.
 // Section 14: releases (apps/NAME/current -> releases/TS, secrets.env in the app folder), POST /reload/ID and its rows, a switch of current under load and a request in flight
 // across it, and the daemon's probation (a build rolled back by the daemon is shown on GET /apps and is not deployed again while the folder holds it).
+// Section 17: an apps folder that cannot be read (mode 000) for longer than the removal grace period removes nothing; a removal after it reads again still works.
 // The runs of the other sections pass --verbose, so what they read from stderr (the notes, the isolation report, the admin API line) is there.
 import { spawnSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import net from "node:net";
 import { networkInterfaces } from "node:os";
 import { join, resolve } from "node:path";
 import { missingClosed } from "./closed-files";
+import { abiStrings } from "./module-abi-strings";
 
 const dir = resolve(process.argv[2] ?? "");
 const fixture = join(dir, "proof/serve-module.so");
@@ -44,7 +48,12 @@ rmSync(scratch, { recursive: true, force: true });
 mkdirSync(scratch, { recursive: true });
 const runtime = join(scratch, "rt");
 mkdirSync(runtime);
-symlinkSync(fixture, join(runtime, "module-a.so"));
+// The stand-in runtime is a copy of the fixture with an ABI string after its last byte (the loader ignores bytes past what the ELF headers name), as a real
+// module-a.so carries its ABI for its own check (src/module-abi.h). The text modules of the other sections hold no such string and are served as before.
+const RUNTIME_ABI = createHash("sha256").update("sproutd serve smoke runtime").digest("hex");
+const OTHER_ABI = createHash("sha256").update("sproutd serve smoke other runtime").digest("hex");
+writeFileSync(join(runtime, "module-a.so"), Buffer.concat([readFileSync(fixture), Buffer.from(`\0${RUNTIME_ABI}\0`)]));
+if (abiStrings(readFileSync(join(runtime, "module-a.so"))).join() !== RUNTIME_ABI) throw new Error("the stand-in runtime must hold exactly one ABI string");
 writeFileSync(join(runtime, "libsprout-native.so"), "");
 mkdirSync(join(scratch, "bin"));
 const sproutd = join(scratch, "bin/sproutd");
@@ -571,6 +580,18 @@ try {
     } finally { try { envDelay.child.kill("SIGKILL"); } catch {} }
     const badDelay = spawnSync(sproutd, ["serve", rd, "--shutdown-delay-ms", "999999"], { encoding: "utf8", timeout: 20000 });
     check("a shutdown delay out of range is a usage error", badDelay.status === 2 && badDelay.stderr.includes("--shutdown-delay-ms needs a number"), badDelay.stderr);
+    // The limit ranges are the daemon's (src/limit-ranges.h): one below and one above each range is a usage error that names the flag, the value and the range. The two
+    // ends get past the options; --runtime points at a folder with no runtime, so a start that gets past them stops there with its own message, before it listens.
+    for (const [flag, lo, hi] of [["--cpu-ms", 10, 600000], ["--wall-ms", 100, 600000], ["--memory-mb", 8, 4096]] as const) {
+      for (const bad of [lo - 1, hi + 1]) {
+        const r = spawnSync(sproutd, ["serve", rd, flag, String(bad)], { encoding: "utf8", timeout: 20000 });
+        check(`${flag} ${bad} is refused, naming the flag, the value and the range`, r.status === 2 && r.stderr.includes(`${flag} needs a number from ${lo} to ${hi}, got "${bad}"`), r.stderr);
+      }
+      for (const ok of [lo, hi]) {
+        const r = spawnSync(sproutd, ["serve", rd, flag, String(ok), "--runtime", join(scratch, "no-runtime")], { encoding: "utf8", timeout: 20000 });
+        check(`${flag} ${ok} gets past the options`, r.status === 2 && r.stderr.includes("has no module-a.so") && !r.stderr.includes("needs a number"), r.stderr);
+      }
+    }
   }
 }
 
@@ -856,12 +877,41 @@ try {
   const q = await serve(["--default-output", "--rescan-ms", "200"], root);
   try {
     const lines = q.stderr().split("\n").filter(Boolean);
-    check("the default output is the serving line and one line per app, and nothing else",
-      lines.length === 3 && /^sproutd: serving 2 app\(s\) on http:\/\/127\.0\.0\.1:\d+$/.test(lines[0]) && /^sproutd: {3}hello <- \S/.test(lines[1]) && /^sproutd: {3}plain <- \S/.test(lines[2]), JSON.stringify(lines));
+    check("the default output is the serving line, one address line per app and one hint line, and nothing else",
+      lines.length === 4 && /^sproutd: serving 2 app\(s\) on http:\/\/127\.0\.0\.1:\d+$/.test(lines[0]) && new RegExp(`^sproutd: {3}hello -> http://hello\\.test:${q.port}/$`).test(lines[1]) && /^sproutd: {3}plain -> http:\/\/\S+:\d+\/$/.test(lines[2]) &&
+        /^sproutd: apps are routed by host name: .*answers 404$/.test(lines[3]), JSON.stringify(lines));
     check("the default output has no isolation report, no admin API line, no provider notice and no notes",
       !/isolation|admin API|sandbox:|open provider|build\.json|state /.test(q.stderr()), q.stderr().slice(0, 400));
     check("the output has no colour", noColour(q.stderr()));
     check("the app still answers, and the admin socket is there", (await get(q.port, "hello.test", "/")).body === "hello v1" && existsSync(join(q.state, "admin.path")));
+    // An unknown Host is the plain 404 of every daemon: status 404, the body `app not found`, and no host name of any app in the body or in a header.
+    const bare = (hostLine: string, version = "1.1") => new Promise<{ status: number; head: string; body: string }>((done) => {
+      const sock = net.connect(q.port, "127.0.0.1");
+      const chunks: Buffer[] = [];
+      const timer = setTimeout(() => sock.destroy(), 8000);
+      sock.on("data", (d: Buffer) => chunks.push(d));
+      const end = () => {
+        clearTimeout(timer);
+        const all = Buffer.concat(chunks).toString("latin1");
+        const cut = all.indexOf("\r\n\r\n");
+        done({ status: Number(/^HTTP\/1\.[01] (\d+)/.exec(all)?.[1] ?? 0), head: cut < 0 ? all : all.slice(0, cut), body: cut < 0 ? "" : all.slice(cut + 4) });
+      };
+      sock.on("close", end);
+      sock.on("error", () => sock.destroy());
+      sock.write(`GET / HTTP/${version}\r\n${hostLine}Connection: close\r\n\r\n`);
+    });
+    for (const [what, hostLine, version] of [["an IP address Host", `Host: 127.0.0.1:${q.port}\r\n`], ["Host: localhost", `Host: localhost:${q.port}\r\n`], ["an empty Host", "Host: \r\n", "1.1"], ["another name", `Host: nope.test:${q.port}\r\n`]] as const) {
+      const a = await bare(hostLine, version);
+      const names = /hello\.test|plain\.localhost/i;
+      check(`${what} answers the plain 404 (app not found), with no host name in the body or in any header`,
+        a.status === 404 && a.body === "app not found" && !names.test(a.body) && !names.test(a.head.split("\r\n").slice(1).join("\n")), JSON.stringify(a));
+    }
+    // No Host header at all never reaches the routing: the HTTP parser answers it (400, unchanged by this serve output), and the answer names no app either.
+    for (const version of ["1.1", "1.0"]) {
+      const a = await bare("", version);
+      check(`no Host header (HTTP/${version}) is answered by the parser, with no host name in the body or in any header`,
+        (a.status === 400 || a.status === 404) && !/hello\.test|plain\.localhost/i.test(a.head + a.body), JSON.stringify(a));
+    }
     const iso = cli(q.state, "isolation");
     const isoJson = cli(q.state, "isolation", "--json");
     check("isolation prints the phrase once (no 'ok isolation isolation'), and --json has the raw report", /^✓ isolation\s+shared user, open mode \(not running: .*\)$/m.test(iso.stdout) && !iso.stdout.includes("ok isolation") && !iso.stdout.includes("isolation isolation") && isoJson.status === 0 && JSON.parse(isoJson.stdout).isolation.includes("shared-uid"), iso.stdout + isoJson.stdout);
@@ -892,6 +942,28 @@ try {
   check("the isolation pin's refusal is printed without --verbose", pin.status !== 0 && /pinned to full/.test(pin.stderr) && /shared-uid/.test(pin.stderr) && !pin.stderr.includes("\x1b"), `${pin.status} ${pin.stderr.slice(0, 400)}`);
   const bad = spawnSync(sproutd, ["serve", root, "--runtime", runtime, "--bogus"], { encoding: "utf8", timeout: 20000 });
   check("a bad option is refused as before, and --verbose is a known option", bad.status === 2 && bad.stderr.includes("unknown option --bogus") && /--verbose/.test(spawnSync(sproutd, ["serve", "-h"], { encoding: "utf8", timeout: 20000 }).stdout), bad.stderr.slice(0, 200));
+}
+
+// ---- 13b. a compiled app that declares vpc_services or vpc_networks: said at every start, not only with --verbose ----
+// The daemon has no engine for them, and the app reads the binding as undefined (`Cannot get property of null`, no field name), so the start names the field.
+// The other fields with no engine (hyperdrive here) stay behind --verbose.
+{
+  const root = join(scratch, "apps-vpc");
+  app(root, "vpcapp", "vpc v1", `{"name": "vpcapp", "routes": ["vpcapp.test/*"], "vpc_services": [{"binding": "VPC", "service_id": "x"}], "vpc_networks": [{"binding": "NET", "tunnel_id": "y"}], "hyperdrive": [{"binding": "DB", "id": "z"}]}`);
+  const q = await serve(["--default-output", "--rescan-ms", "200"], root);
+  try {
+    const text = q.stderr();
+    check("without --verbose the start names vpc_services and vpc_networks, once each",
+      text.split("sproutd: vpcapp: `vpc_services` is declared, and this daemon has no engine for it: the binding is undefined in the app\n").length === 2 && text.split("sproutd: vpcapp: `vpc_networks` is declared, and this daemon has no engine for it: the binding is undefined in the app\n").length === 2, text.slice(0, 600));
+    check("without --verbose the other fields with no engine stay quiet", !text.includes("hyperdrive"), text.slice(0, 600));
+    check("the app still answers", (await get(q.port, "vpcapp.test", "/")).body === "vpc v1");
+  } finally { await q.stop().catch(() => 0); }
+  const v = await serve(["--rescan-ms", "200"], root);  // serve() adds --verbose
+  try {
+    const text = v.stderr();
+    check("--verbose adds the hyperdrive note and does not say the vpc fields twice",
+      /^sproutd: vpcapp: `hyperdrive` is declared, and this daemon has no engine for it$/m.test(text) && text.split("`vpc_services` is declared").length === 2, text.slice(0, 600));
+  } finally { await v.stop().catch(() => 0); }
 }
 
 // ---- 14. releases (apps/NAME/current -> releases/TS), reload of one app, the daemon's probation ----
@@ -1074,6 +1146,68 @@ function keepAlive(port: number) {
   };
 }
 
+// ---- 14b. an app built for another runtime ABI (sproutd#200) ----
+// A module holding OTHER_ABI between NULs is one built by another sproutd: serve holds it with one line (the app, both ABIs, what to do), starts no worker for it, answers
+// POST /reload/ID with the reason (by the id the line prints, also when the folder has another name), keeps an earlier release serving after a switch of current to such a
+// release, says a second hold again, and serves the app once its module is for this ABI, with no restart.
+{
+  const otherAbi = (first: string) => `${first}\n\0${OTHER_ABI}\0`;
+  const root = join(scratch, "apps-abi");
+  const release = (ts: string, text: string) => {
+    const d = join(root, "web", "releases", ts);
+    mkdirSync(d, { recursive: true });
+    writeFileSync(join(d, "module.so"), text);
+    writeFileSync(join(d, "wrangler.jsonc"), `{"name":"web","routes":["web.test/*"],"workers_dev":false}`);
+  };
+  const point = (ts: string) => {
+    const tmp = join(root, "web", `.current.${Math.random().toString(36).slice(2)}`);
+    symlinkSync(join("releases", ts), tmp);
+    renameSync(tmp, join(root, "web", "current"));
+  };
+  release("w1", "web w1\n");
+  point("w1");
+  app(root, "good", "good v1", `{"name":"good","routes":["good.test/*"],"workers_dev":false}`);
+  mkdirSync(join(root, "old-build"), { recursive: true });
+  writeFileSync(join(root, "old-build", "module.so"), otherAbi("legacy v1"));
+  writeFileSync(join(root, "old-build", "wrangler.jsonc"), `{"name":"legacy","routes":["legacy.test/*"],"workers_dev":false}`);
+  const stateDir = join(scratch, "state-abi");
+  const r = await serve(["--rescan-ms", "200"], root, {}, stateDir);
+  const g = (host: string) => get(r.port, host, "/");
+  const line = (id: string) => new RegExp(`skipped: app ${id}: \\S+ was built for runtime ABI ${OTHER_ABI.slice(0, 8)}; this sproutd runs ABI ${RUNTIME_ABI.slice(0, 8)}, so it cannot start here: `, "g");
+  const said = (id: string) => (r.stderr().match(line(id)) ?? []).length;
+  try {
+    check("abi: the apps beside one built for another ABI are served", (await g("good.test")).body === "good v1" && (await g("web.test")).body === "web w1");
+    check("abi: it is skipped with one line naming the app, both ABIs and what to do", said("legacy") === 1 && r.stderr().includes("build it again with this sproutd (sproutd build, or sproutd serve on its project)"), r.stderr().slice(-1500));
+    for (let i = 0; i < 10; i++) await g("legacy.test");
+    const rows = ((await api(stateDir, "GET", "/apps")).json ?? []) as any[];
+    check("abi: no worker is started for it: no initialization failure, no row, its route not served", !/initialization failed/.test(r.stderr()) && !rows.some((a) => a.id === "legacy") && (await g("legacy.test")).status === 404, r.stderr().slice(-1500));
+    const byId = await api(stateDir, "POST", "/reload/legacy");
+    check("abi: POST /reload/ID by the app's id (its folder has another name) answers refused with the reason", byId.status === 200 && byId.json?.result === "refused" && /built for runtime ABI/.test(byId.json?.reason ?? ""), byId.text);
+    const cliHeld = cli(stateDir, "reload", "legacy");
+    check("abi: `sproutd reload ID` exits 1 for it", cliHeld.status === 1, cliHeld.stdout + cliHeld.stderr);
+
+    release("w2", otherAbi("web w2"));
+    point("w2");
+    check("abi: a switch of current to a release of another ABI is held and said, with the deploy wording, and the earlier release keeps answering",
+      await until("w2 held", () => said("web") === 1, 10000) && r.stderr().includes("deploy it again (sproutboat deploy --host)") && (await g("web.test")).body === "web w1", r.stderr().slice(-1500));
+    const relHeld = await api(stateDir, "POST", "/reload/web");
+    check("abi: POST /reload/ID of the held release answers refused with the reason, and the earlier release still answers", relHeld.json?.result === "refused" && /built for runtime ABI/.test(relHeld.json?.reason ?? "") && (await g("web.test")).body === "web w1", relHeld.text);
+
+    release("w3", "web w3\n");
+    point("w3");
+    check("abi: a release for this ABI is served again", await until("w3", async () => (await g("web.test")).body === "web w3", 10000));
+    release("w4", otherAbi("web w4"));
+    point("w4");
+    check("abi: a second hold of the same app is said again", await until("w4 held", () => said("web") === 2, 10000) && (await g("web.test")).body === "web w3", r.stderr().slice(-1500));
+
+    drop(root, "old-build", "legacy v2");
+    check("abi: rebuilt for this ABI, the app is served by the next scan with no restart", await until("legacy", async () => (await g("legacy.test")).body === "legacy v2", 10000));
+    check("abi: no worker ever failed to start in this run", !/initialization failed/.test(r.stderr()), r.stderr().slice(-1500));
+  } finally {
+    await r.stop();
+  }
+}
+
 // ---- 15. an app's own listen port (wrangler dev.port): beside the hostname routing on the main listener ----
 // Two apps on two ports and one app reached by hostname only; a port two apps ask for, a privileged port and the main listener's own port are refused (the app is still served
 // by hostname); a reload adds a port, moves one from an app to another and removes one without touching the others; a keep-alive connection on one port survives the removal of
@@ -1105,7 +1239,7 @@ function keepAlive(port: number) {
       r.stderr().includes(`port ${P1} is held by app "aa"; app "dd" cannot have it`) && (await on(P1, "dd.test")).body === "aa v1", r.stderr().split("\n").filter((l) => l.includes("dd")).join("|"));
     check("the refused app is still served by hostname", (await main("dd.test")).body === "dd v1");
     check("a port below 1024 is refused with the reason, the app is served by hostname", /ff: port 80 is below 1024/.test(r.stderr()) && (await main("ff.test")).body === "ff v1", r.stderr().split("\n").filter((l) => l.includes("ff")).join("|"));
-    check("the start lines show each port beside the routes", r.stderr().includes(`aa <- aa.test and http://127.0.0.1:${P1}`) && r.stderr().includes(`bb <- bb.test and http://127.0.0.1:${P2}`), r.stderr().split("\n").filter((l) => l.includes("<-")).join("|"));
+    check("the start lines show each port beside the routes", new RegExp(`aa -> http://aa\\.test:\\d+/ and http://127\\.0\\.0\\.1:${P1}/`).test(r.stderr()) && new RegExp(`bb -> http://bb\\.test:\\d+/ and http://127\\.0\\.0\\.1:${P2}/`).test(r.stderr()), r.stderr().split("\n").filter((l) => l.includes("->")).join("|"));
     // The reload row of the refused app carries a warning with both names; a refused port is no refusal of the app: nothing else changed, so "unchanged", and the CLI exits 0.
     const dd = await api(stateDir, "POST", "/reload/dd");
     const ddWarn = dd.json?.warnings?.[0];
@@ -1177,7 +1311,7 @@ function keepAlive(port: number) {
     const outlived = await held.get("hh.test");
     check("a connection that outlived its port is answered 404 and is never routed by its Host", outlived?.status === 404 && outlived.body === "app not found", JSON.stringify(outlived));
     held.close();
-    check("the daemon said which ports it opened", r.stderr().includes("aa: listening on port") || r.stderr().includes(`aa <- aa.test and http://127.0.0.1:${P1}`));
+    check("the daemon said which ports it opened", r.stderr().includes("aa: listening on port") || new RegExp(`aa -> http://aa\\.test:\\d+/ and http://127\\.0\\.0\\.1:${P1}/`).test(r.stderr()));
   } finally { await r.stop().catch(() => 0); }
 
   // A restart: the ports come back from the wrangler files, with the main listener on another port.
@@ -1304,6 +1438,28 @@ function keepAlive(port: number) {
   } finally {
     await new Promise<void>((done) => fake.close(() => done()));
   }
+}
+
+// ---- 17. an apps folder that cannot be read for a while is not "every app is gone" ----
+// A scan that fails to list a folder must not remove what the daemon serves: nothing is removed while it fails, and a real removal still works once it reads again.
+// A user that can read any folder (root) cannot make the folder unreadable, so the section is skipped there.
+if (process.getuid?.() === 0) console.log("SKIP unreadable apps folder: running as root, which reads any folder");
+else {
+  const root = join(scratch, "apps-unreadable");
+  app(root, "keep", "keep v1", `{"name":"keep","routes":["keep.test/*"],"workers_dev":false}`);
+  app(root, "gone", "gone v1", `{"name":"gone","routes":["gone.test/*"],"workers_dev":false}`);
+  const r = await serve(["--rescan-ms", "200", "--remove-grace-ms", "1000"], root);
+  const g = (host: string) => get(r.port, host, "/");
+  try {
+    check("an apps folder: both apps are served", (await g("keep.test")).body === "keep v1" && (await g("gone.test")).body === "gone v1");
+    chmodSync(root, 0o000);
+    await sleep(3500);  // several rescans, and past the removal grace (1 s)
+    check("an apps folder that cannot be read: its apps keep serving past the grace period", (await g("keep.test")).body === "keep v1" && (await g("gone.test")).body === "gone v1", r.stderr().slice(-400));
+    check("the unreadable folder is said, and nothing was removed", r.stderr().includes("cannot read the folder") && !/removed (keep|gone)\b/.test(r.stderr()), r.stderr().slice(-400));
+    chmodSync(root, 0o755);
+    rmSync(join(root, "gone"), { recursive: true });
+    check("once the folder reads again, a folder that is really gone is removed after the grace period", await until("gone", async () => (await g("gone.test")).status === 404, 15000) && (await g("keep.test")).body === "keep v1");
+  } finally { chmodSync(root, 0o755); await r.stop().catch(() => 0); }
 }
 
 rmSync(scratch, { recursive: true, force: true });

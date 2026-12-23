@@ -90,38 +90,39 @@ Limits of these numbers:
 | Queues | Yes | Producer and consumer, including retries, delays and dead-letter queues: 105 of 112 on the wider suite (41 of 46 before it). The remaining cases follow Cloudflare's docs where miniflare differs, or are listed in [`docs/bindings.md`](docs/bindings.md). |
 | WebSockets | Yes | `WebSocketPair`, `accept`, `send`, `close` and the 101 response from compatibility date 2026-10-30. From 2026-11-01 also outbound `new WebSocket(url)`, `fetch` upgrades, and hibernation (the app is reaped while a Durable Object's sockets stay open). Inbound messages are capped at 32 MiB, as on Cloudflare. |
 | Inbound UDP / `connect()` handler (Spectrum Worker origin) | No | The build accepts a default export with `fetch`, `scheduled`, `queue` or a `WorkerEntrypoint`; `connect()` is not implemented on any transport. Cloudflare's Worker-origin Spectrum UDP (public beta 2026-12-16) needs a `connect()` handler and `udp_ingress` (or compatibility date 2026-12-16+), and a Spectrum UDP application with a Worker origin: one UDP and one TCP Worker-origin application per Pro/Business zone on a single port (Enterprise requires Spectrum Enterprise); packets from one client IP and source port form one flow, one `socket.readable` chunk is one datagram (payloads under 1,200 bytes; fragmented UDP is dropped), there is no outbound UDP or edge TLS, and a UDP `Socket` cannot cross RPC. Not supported here. |
-| Service bindings, RPC | Yes, same machine | `env.PEER.fetch()` and RPC on a `WorkerEntrypoint` (from compatibility date 2026-11-18) between apps served by the same daemon. Not between hosts. RPC arguments cannot be functions or stubs, and service-binding bodies are buffered. Named entrypoints are not supported: a binding that names an `entrypoint` is refused at build (`named entrypoints are not supported yet`); only the default export is reachable. |
+| Service bindings, RPC | Yes, same machine | `env.PEER.fetch()` and RPC on a `WorkerEntrypoint` (from compatibility date 2026-11-18) between apps served by the same daemon. Not between hosts. The `services` field is partly served: `sproutd serve` refuses an app that declares it unless it runs with `--experimental`, and `sproutd service install` runs without that flag. RPC arguments cannot be functions or stubs, and service-binding bodies are buffered. Named entrypoints are not supported: only the default export is reachable. `sproutd serve` refuses a binding that names an `entrypoint` (or sets `props`) when it reads the wrangler file (`named entrypoints are not supported yet`); the compile kit does not check it, so `sproutd build` accepts one. |
 | Cron, queue consumers, alarms, `waitUntil` | Yes | The daemon runs `triggers.crons` at their UTC minutes (no overlap, no replay of missed minutes) and delivers queue messages and alarms when due, starting a reaped app for each. Apps with only `scheduled()` or `queue()` build. `ctx.waitUntil` keeps the app alive for the work, past an idle reap or a redeploy (the drain cap is 30 s). |
 | Static assets | Partial | Served by default for the working parts: a plain `sproutd serve` (and `sproutd service install`) serves the files in `assets.directory` and nested files, a Worker with `env.ASSETS`, `binding`, `html_handling`, `not_found_handling` and `run_worker_first`. Still experimental, refused without `--experimental` with a message naming the file or field and the flag, and not applied when the flag is given: `_headers`, `_redirects` and `.assetsignore` (#62), `assets.base_path` and other `assets.*` fields; assets the worker reads (`assets.binding` or `run_worker_first`) that do not fit in the 526,128-byte static-data budget (#23) are refused at build. Files in `assets.directory` that the worker does not read are served from the directory and are not limited by it ([table](docs/operations.md)). Assets are served by the daemon itself from the directory beside the wrangler file, before the worker, and they never wake the app. `directory`, `html_handling` (`auto-trailing-slash`, `force-trailing-slash`, `drop-trailing-slash` and `none`), `not_found_handling` and `run_worker_first` are honoured; any other `html_handling` value makes `sproutd serve` skip the app with a message. `env.ASSETS` reads the copy the build baked into the module. |
 | Cache API | Partial | `caches.default` and `caches.open(name)` with `match`, `put`, `delete`. The cache key is the URL with a fixed `GET` prefix, so `cache.match()` of a POST returns the cached GET response where workerd misses, and `cache.put()` refuses anything but GET. `Vary` is ignored, only text bodies are stored, and there is no wrangler field for it. |
 | HTMLRewriter | Partial | Implemented in JavaScript (lol-html is not used). It reads the whole body (buffered) and pseudo-classes such as `:nth-child` throw a `TypeError` when passed to `on()`, as any unsupported selector does. |
-| Analytics Engine | Partial | `writeDataPoint()` is stored in the app's own state, and a sproutd extension `query()` reads it back. Cloudflare's SQL API over a hosted dataset does not exist. |
-| Crypto | Yes | `crypto.randomUUID`, `crypto.getRandomValues` and `crypto.subtle`. From compatibility date 2026-11-06 `crypto.subtle` has workerd's surface: RSASSA-PKCS1-v1_5, RSA-PSS, RSA-OAEP, ECDSA (P-256, P-384, P-521), ECDH, Ed25519, X25519, AES-GCM, AES-CBC, AES-CTR, AES-KW, PBKDF2, HKDF, `generateKey`, `importKey`, `exportKey`, `deriveBits`, `deriveKey`, `wrapKey`, `unwrapKey` and `crypto.DigestStream`. Digests include SHA-1, SHA-256, SHA-384, SHA-512 and MD5 (MD5 is digest-only, as in workerd). Earlier dates keep digest, HMAC and PBKDF2 on SHA-256. `crypto.scryptVerify` is a sproutd extension for checking Node or Bun scrypt hashes. |
+| Analytics Engine | Partial | `writeDataPoint()` is stored in the app's own state, and a sproutd extension `query()` reads it back. Cloudflare's SQL API over a hosted dataset does not exist. The `analytics_engine_datasets` field is partly served: `sproutd serve` refuses an app that declares it unless it runs with `--experimental`. |
+| Crypto | Yes | `crypto.randomUUID`, `crypto.getRandomValues` and `crypto.subtle`. From compatibility date 2026-11-06 `crypto.subtle` has workerd's surface: RSASSA-PKCS1-v1_5, RSA-PSS, RSA-OAEP, ECDSA (P-256, P-384, P-521), ECDH, Ed25519, X25519, AES-GCM, AES-CBC, AES-CTR, AES-KW, PBKDF2, HKDF, `generateKey`, `importKey`, `exportKey`, `deriveBits`, `deriveKey`, `wrapKey`, `unwrapKey` and `crypto.DigestStream`. Digests include SHA-1, SHA-256, SHA-384, SHA-512 and MD5 (MD5 is digest-only, as in workerd). Earlier dates have a small subset: `digest` (SHA-1, SHA-256, SHA-384, SHA-512 and MD5), HMAC keys over a raw key (import, export, generate, `sign` and `verify` with SHA-1, SHA-256, SHA-384 or SHA-512) and `timingSafeEqual`. PBKDF2, HKDF and the other operations need 2026-11-06. `crypto.scryptVerify` is a sproutd extension for checking Node or Bun scrypt hashes. |
 | `nodejs_compat` | Partial | See the next section. There is no flag: a compatibility date gates the Node surface. |
 | Compatibility dates | Yes, with a floor | Each app's `compatibility_date` is compiled in and gates runtime behaviour. A Wrangler file whose date is missing or older than 2026-11-22 is built at that floor, because a Wrangler file always gets Workers handler behaviour; the build reports the substitution. A later date is kept. |
 | WebAssembly | No | No engine. A wrangler file with `wasm_modules` is refused by the build (``wasm_modules: sproutd has no engine for `wasm_modules`: it is a Cloudflare product the daemon does not run``); `sproutd serve` accepts an app that is compiled already and names it, with a note under `--verbose`. The planned route is ahead-of-time `.wasm` to native code, linked in; not implemented. |
 | `eval`, `new Function`, `node:vm` | No, by design | Ahead-of-time native code, so a string built at run time cannot be executed. Code that exists at build time is scanned like app code: an `eval`/`Function`/`vm` source that names the compiler or one of its intrinsics is refused with `SB_INPUT_REFUSED`, and so is an import of `node:ffi` (raw native access). The exact behaviour of an ordinary `eval("1+2")` is unverified. |
 | `import()` | Yes for a literal specifier; partial for a computed one | A literal `import("./x.js")` is bundled with the app and works. A computed specifier compiles; at run time it resolves only `cloudflare:workers` and `cloudflare:sockets` (the runtime globals), and anything else rejects with `Module not found: <url>`, as workerd does for a module it was not given. A literal `import("node:fs")` outside a `try` is still refused at build. |
 | Workflows, Tail Workers, Secrets Store, Containers, Browser Rendering, Hyperdrive, Workers VPC, Vectorize, Workers AI, Email | No | The build refuses a wrangler file that declares one of these fields (`workflows`, `tail_consumers`, `secrets_store_secrets`, `containers`, `browser`, `hyperdrive`, `vpc_services`, `vpc_networks`, `vectorize`, `ai`, `send_email`, and `python_modules` for Python Workers), and says ``<field>: sproutd has no engine for `<field>`: it is a Cloudflare product the daemon does not run``; `sproutd build` exits with 1 and writes no module, and `sproutd serve` prints the same refusal for a project it has to compile. `sproutd serve` accepts an app that is compiled already (a folder with `module.so` and `build.json`) when its wrangler file names one of them, and says once at start, with `--verbose`, that the field is declared and the daemon has no engine for it; the binding is then undefined in the app, so `env.NAME.fetch(...)` throws `TypeError: Cannot get property of null`, which does not name the field (checked for `vpc_services`, `vpc_networks` and `hyperdrive` on 2026.12.18). The field table of `sproutd serve -h` marks these fields `U` (accepted) for that compiled-app case only; a project that has to be compiled is refused. To reach a private database or service from a self-hosted box, use `fetch()` or `cloudflare:sockets` `connect()` to its address: [Reaching private services](docs/exposing.md#reaching-private-services). This is Tail Workers, the product; sproutd's own `tail ID` command follows an app's logs and requests and is not affected. |
-| Image resizing | No | `cf: { image: { ... } }` in a fetch asks Cloudflare's image service for a resize. There is no image service here, and none is planned: from compatibility date 2026-12-15, once the generation carrying it ships, such a fetch is refused with `TypeError: fetch: cf.image (Cloudflare Image Resizing) is not supported on Sproutboat` instead of returning the original image. The current release ignores the option and returns the original image. |
+| Image resizing | No | `cf: { image: { ... } }` in a fetch asks Cloudflare's image service for a resize. There is no image service here, and none is planned: from compatibility date 2026-12-15 such a fetch is refused with `TypeError: fetch: cf.image (Cloudflare Image Resizing) is not supported on Sproutboat` instead of returning the original image. Earlier dates ignore the option and return the original image. |
 | Rate limiting | Yes, per app | `ratelimits` maps to a fixed-window counter kept in the app's own state, keyed by the binding and the `key` you pass. `await env.MY_LIMITER.limit({ key })` works (`limit()` returns the result directly, and `await` of a non-promise resolves at once). It is per app and per machine; there is no global limit across a network. |
-| Per-flag compatibility overrides | No | Dates only. `nodejs_compat`, `nodejs_compat_v2`, `nodejs_als`, `nodejs_compat_populate_process_env`, `enable_nodejs_process_v2`, `no_nodejs_compat_v2` and `global_fetch_strictly_public` are accepted and do nothing; any other flag warns "is not supported (ignored)". |
+| Per-flag compatibility overrides | No | Dates only. `nodejs_compat`, `nodejs_compat_v2`, `nodejs_als`, `nodejs_compat_populate_process_env`, `enable_nodejs_process_v2`, `no_nodejs_compat_v2` and `global_fetch_strictly_public` are accepted and do nothing. The `sproutboat` CLI's build warns "is not supported (ignored)" for any other flag; the compile kit that `sproutd build` and `sproutd serve` run does not read `compatibility_flags` and says nothing about any flag. |
 | Static data over 1 MiB in one module | Refused at compile | The module ABI reserves a 1 MiB region for static data: `static data exceeds module ABI region`. It applies to data compiled into the module; binding data is not limited by it. |
 | `require()` (CommonJS) | Partial | A literal `require("./x.js")` is bundled and works. A computed `require(name)` compiles, and the request that reaches it fails with a 500. |
 | A CommonJS entry (`module.exports = { fetch }`) | No | The entry must be an ES module: an entry that only sets `module.exports` is refused at build for having no default export. Write `export default { fetch }`. |
 | `XMLHttpRequest` | No | `XMLHttpRequest is not supported`. |
 | `wrangler.toml` | Yes | Read like `wrangler.json` and `wrangler.jsonc`: the same fields, the same refusals, the same compatibility-date rule. When several config files exist the first of `wrangler.json`, `wrangler.jsonc`, `wrangler.toml` is the config and the others are not read (Wrangler's order; nothing is merged). The compile kit parses the TOML and writes it as JSON beside the module, so an edit to the TOML reaches the daemon through the compile `sproutd serve` runs at start and `--watch` runs on save; a daemon started on a project directly (without the `sproutd` front command) needs `sproutd build` first. A TOML date or time value is refused: write `compatibility_date = "2026-12-01"` in quotes. `main` still has to be in the file; an entry given only on the `wrangler` command line is not seen. |
-| Unknown keys in a Wrangler file | Refused | A key the config reader does not know is refused at compile (the kit exits with status 2). `sproutd serve` skips such an app and logs one `unknown field` line for it; the other apps start. This is a known issue (Wrangler only warns); until it is fixed, remove the key. |
+| Unknown keys in a Wrangler file | Refused | A key the config reader does not know is refused at compile (the kit exits with status 2). For an app that is already compiled, `sproutd serve` skips it and logs one `unknown field` line for it, and the other apps start; when `sproutd serve` has to compile the project, it exits 1 before it starts the daemon. This is a known issue (Wrangler only warns); until it is fixed, remove the key. |
 | `node:worker_threads`, `node:child_process`, `node:sqlite` | No | Not provided by design; an app has no threads and no child processes, and `node:sqlite` is not implemented yet. Use Queues, a Durable Object, D1 or the Durable Object's SQLite storage. |
-| `cloudflare:node` (`httpServerHandler`, Node `http` servers) | No | The module does not exist here: the bundle cannot resolve it. |
+| `cloudflare:node` (`httpServerHandler`, Node `http` servers) | No | The module does not exist here: the bundler refuses the import (`cloudflare:node is not available in a compiled handler`). |
 
 ---
 
 ## `nodejs_compat`
 
 The `nodejs_compat` flag is accepted and ignored; a compatibility date gates the Node surface
-(`nodejs_compat` is on the quiet list, so the build says nothing; a flag outside that list
-warns "is not supported (ignored)"). What resolves depends on the date:
+(`nodejs_compat` is on the `sproutboat` CLI's quiet list, so its build says nothing; a flag outside that list
+warns "is not supported (ignored)". The compile kit that `sproutd build` and `sproutd serve` run does not read
+`compatibility_flags`). What resolves depends on the date:
 
 **At any compatibility date** (CLI shims that replace Bun's browser polyfills):
 
@@ -145,8 +146,8 @@ carries beside its Workers one:
   `createCipheriv` and the other Node cipher helpers are not exported, so a named import of one
   fails to bundle and a property read is undefined. `createHash` and `createHmac` throw "this
   crypto function is not available; use crypto.subtle", and `getCiphers`, `getHashes` and
-  `getCurves` return an empty array. `scrypt` needs a runtime generation with `__sbScrypt` and
-  throws if it is missing.
+  `getCurves` return an empty array. `scrypt` and `scryptSync` need a runtime generation with `__sbScrypt`; if it is missing, `scryptSync` throws
+  and `scrypt` passes the same error to its callback.
 - `node:net`, `node:tls`, `node:dns`: the connect entry points (`net.connect` and
   `net.createConnection`, `tls.connect`, `dns.lookup`) and `new net.Socket()` throw "the net module
   is not available in a compiled handler; use cloudflare:sockets (connect())" (likewise for tls and
@@ -160,14 +161,17 @@ carries beside its Workers one:
 `process`, `Buffer` and `global`, and `process.env` holds the app's text vars and secrets. Before
 that date only dependency code (`node_modules`) gets them, so a database driver builds. The
 `process` stub is small: `process.env`, `platform`, `arch`, `version`, `versions`,
-`argv`, `nextTick`, `cwd()` returning `/`, no-op `stdout`/`stderr` writes and event methods.
+`argv`, `nextTick`, `cwd()` returning `/`, no-op `stdout`/`stderr` writes and event methods. That is the stub the bundler
+binds. The runtime also defines its own `globalThis.process` at every compatibility date: it starts in `/bundle`, writes
+`stdout` and `stderr` to the app's log, and has `hrtime`, `uptime`, `chdir` and `emitWarning`; `process.exit()` throws.
 
 What still does not work:
 
 - A `node:` import the build cannot replace with one of the shims above or a bundled browser
   polyfill is refused with `Node, Bun, and Deno APIs are not supported`. That includes a static
   `node:` specifier that survives bundling, and a literal `import("node:fs")` outside a `try`.
-- `cloudflare:node` does not exist (the bundle cannot resolve it). `node:worker_threads`,
+- `cloudflare:node` does not exist: the bundler refuses the import with `cloudflare:node is not available in a compiled
+  handler; a handler can import cloudflare:workers and cloudflare:sockets`. `node:worker_threads`,
   `node:child_process` and `node:sqlite` are not provided.
 - A computed `require(name)` compiles but fails the request with a 500; a literal `require("./x.js")` is bundled.
 - Whether some other built-in (`node:events`, `node:stream`, ...) is inlined by Bun's browser
@@ -208,11 +212,11 @@ Grouped by cause. "Apps" is how many apps in the measured corpora sit behind it.
 | A runtime global the generation does not install | `MessageChannel is not available in the shared generation`; `PerformanceMark is not available in the shared generation`; `PerformanceEntry is not available in the shared generation` | 6: to-do-list-kv, remix-starter (MessageChannel); react-router-starter (PerformanceMark); commerce-llms-txt, vite-react, react-starter (PerformanceEntry) |
 | Static data over the 1 MiB module region | `static data exceeds module ABI region` | 5: durable-chat, r2-explorer, x402-proxy, react-router-hono-fullstack, astro-blog-starter |
 | The shared runtime units do not match the generation | `abi_rejected`; changed: `commonUnits`, `initializer` for hono-jsx-ssr; `commonGlobals`, `commonBases`, `commonUnits`, `initializer`, `staticRanges` for openauth | 2: hono-jsx-ssr, openauth |
-| `cloudflare:node` missing | the bundle cannot resolve `cloudflare:node` (`httpServerHandler`) | 1: nodejs-http-server |
-| A feature used before its compatibility date | `cloudflare:sockets needs compatibility_date 2026-11-17 or later`; `WebSocket() needs compatibility_date 2026-11-01 or later` | 0 in the corpora; reachable only below the 2026-11-22 Wrangler floor |
-| `wasm_modules` | not supported (the build refuses it) | 0 in the corpora (no app used WebAssembly) |
+| `cloudflare:node` missing | the bundler refuses the import: `cloudflare:node is not available in a compiled handler; a handler can import cloudflare:workers and cloudflare:sockets` (the template imports `httpServerHandler`) | 1: nodejs-http-server |
+| A feature used before its compatibility date | `cloudflare:sockets needs compatibility_date 2026-11-17 or later`; `WebSocket() needs compatibility_date 2026-11-01 or later (earlier dates have WebSocketPair only)` | 0 in the corpora; reachable only below the 2026-11-22 Wrangler floor |
+| `wasm_modules` | ``wasm_modules: sproutd has no engine for `wasm_modules`: it is a Cloudflare product the daemon does not run`` (the compile kit refuses it) | 0 in the corpora (no app used WebAssembly) |
 | `node:worker_threads`, `node:child_process`, `node:sqlite` | not provided | 0 in the corpora |
-| Service-worker syntax (`addEventListener("fetch", ...)`) | `handler must default-export an object with fetch(request), scheduled() or queue(), or a WorkerEntrypoint class` | 0 in the corpora; module syntax only |
+| Service-worker syntax (`addEventListener("fetch", ...)`) | `sproutd serve`'s compile kit: `the app is not a Worker the runtime can compile: handler must default-export an object with a fetch(request), scheduled() or queue() method, or a WorkerEntrypoint class`; the CLI's source check: `handler must default-export an object with fetch(request), scheduled() or queue(), or a WorkerEntrypoint class` | 0 in the corpora; module syntax only |
 
 Dynamic `import()` with a non-literal specifier is no longer refused by this CLI: it was the
 top refusal in the 2026-12-03 scorecard (6 real-template apps), and in this run all 6 compile
@@ -254,14 +258,15 @@ asset-serving path, which this harness did not run.
 - No `eval`, `new Function` or `node:vm` for code that exists only at run time.
 - CPU-heavy code runs 2 to 6.5 times slower than V8.
 - `Error.stack` holds the first line only, with no frames.
-- `Function.prototype.toString()` returns `function name() { [native code] }` for every function,
-  your own included. Libraries that read a function's source (some dependency injection and
+- `Function.prototype.toString()` returns a `[native code]` stub instead of a function's source, your own
+  functions included (Porffor keeps no function source). Libraries that read a function's source (some dependency injection and
   serialization libraries do) do not work.
 - `new Date("2024-01-02")` (string parsing) is unreliable on the current compiler; use timestamps.
 - `String.prototype.normalize()` returns the string unchanged, and month and day names in
   formatted dates are English whatever the locale.
-- Infinite recursion has no `RangeError` to catch: the request ends with a 503 and the app is
-  restarted.
+- Infinite recursion has no `RangeError` to catch: the worker dies on its stack guard page. With app copies off
+  (the default), the request and the other requests in flight on that worker end with a 503, and the app restarts on
+  its next request after the back-off.
 - Compiler bugs exist and are patched downstream in the pinned Porffor series. Every app needs a
   compile of seconds to a minute, and up to about 1.2 GB of RAM for a release build.
 
@@ -277,8 +282,8 @@ asset-serving path, which this harness did not run.
   was not configured, so they are not compared.
 - **Node module breadth.** Only the shims listed above are documented. Bun's browser bundler
   inlines other built-ins, and whether each compiles is per package (unverified).
-- **`eval` of an ordinary string.** The documented rule is "do not run code from a string that
-  exists only at run time"; the exact error for a plain literal `eval` was not checked.
+- **`eval` of an ordinary string.** The rule is that ahead-of-time native code has no interpreter, so a string that
+  exists only at run time cannot be run; the exact error for a plain literal `eval` was not checked.
 - **A hosted deploy.** The scores come from the CLI's build and sproutd's compile, not from a
   deploy through a hosted builder.
 
@@ -376,7 +381,7 @@ and NOT-MEASURED mean the same as above. "(workerd also)" marks a difference tha
 The 2026-12-03 scorecard was 34 of 41 and 8 of 26. On this run `modify-response` becomes comparable
 and passes (the harness now uses a JSON origin), `spa-shell` becomes comparable with the example's
 own assets config and fails on default `cache-control`, and the second corpus's 8 passes are the
-same 8 apps; its 14 refusals moved from dynamic `import()` to the later blockers above.
+same 8 apps; its 14 refusals are the same 14 apps: 6 moved from dynamic `import()` to the later blockers above, and 8 were already refused for other causes on 2026-12-03.
 
 ---
 
@@ -395,5 +400,6 @@ same 8 apps; its 14 refusals moved from dynamic `import()` to the later blockers
 - Static assets, services and the field table: sproutd `src/sproutd-wrangler.h`,
   `src/sproutd-serve.h` (`assets` served by default; the experimental forms refused without `--experimental`), checked on 2026-12-16.
 - The 1 MiB static-data region: sproutd `build/a21/prepare-dynamic-template.ts`, the generation build.
-- The dynamic-import change: `@sproutboat/runtime` changeset `dynamic-import-resolver.md` and
-  `src/wrap.ts`; the six apps' next blockers are from the 2026-12-17 differential run.
+- The dynamic-import change: `@sproutboat/runtime` `src/wrap.ts` (`__sbDynamicImport`, merged in packages #334 and
+  released in #335; its changeset `dynamic-import-resolver.md` was consumed by that release); the six apps' next
+  blockers are from the 2026-12-17 differential run.
