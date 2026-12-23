@@ -9,8 +9,9 @@
 #                                     a compile runs kills it and compiles the newest source; the stale build is never swapped in.
 #                                     With inotifywait (inotify-tools, Linux) installed a save is seen at once; else it polls each second
 #   sproutd serve --verbose ...       also print what a start knows (SPROUTD_VERBOSE=1 does the same; see sproutd serve --help)
-#   sproutd build ./my-app [--out DIR]   compile only (for CI): DIR gets module.so, wrangler.jsonc and build.json, and a copy of an
-#                                        assets.directory outside the project (../client), with the output wrangler file naming the copy
+#   sproutd build ./my-app [--out DIR]   compile only (for CI): DIR gets module.so, wrangler.jsonc and build.json, and a copy of
+#                                        assets.directory (an outside one like ../client is copied by name and rewritten in
+#                                        the output wrangler file)
 #   sproutd service install [--listen [HOST:]PORT] | uninstall | status    run it as a systemd user service (sproutd service --help)
 #   sproutd --version (or -V)        the release version
 #   sproutd status | list | logs | tail | ...   the daemon's own commands, unchanged
@@ -367,27 +368,30 @@ place() {
   cp "$1" "$2.tmp.$$" && mv -f "$2.tmp.$$" "$2"
 }
 
-# copy_outside_assets PROJECT DEST: an assets.directory outside the project (../client, the folder a framework writes
-# beside the server folder) is copied into DEST under its own name, and DEST/wrangler.jsonc is rewritten to name the
-# copy (./client), so serving DEST elsewhere finds it. The copy is made in a temp folder inside DEST and renamed
-# over the target, and it carries a .sproutd-assets-copy marker: an earlier copy (or an empty folder) is replaced,
-# so a deleted asset does not linger, but a folder sproutd did not make is refused, never deleted (with --out . an
-# assets folder named src or dist must not take the user's folder of that name with it). Dot-names and symlinks are
-# skipped, as the compile kit skips them when it bakes the same directory. Returns 0 when there is nothing to copy
-# or the copy is in place, 1 when the directory is left for the caller to note (inside the project, missing,
-# overlapping DEST, or no Bun to read the wrangler file with: a cached build on a serve-only install), and 2 when a
-# copy or the rewrite was tried and failed, or the target was refused. Only the one string value in the output
-# wrangler file changes; its comments and layout stay.
-copy_outside_assets() {
-  coa_bun=$BUN
-  if [ -z "$coa_bun" ]; then
-    if [ -n "${SPROUTD_BUN:-}" ] && [ -x "$SPROUTD_BUN" ]; then coa_bun=$SPROUTD_BUN
-    elif [ "$USE_SYSTEM_BUN" = 1 ]; then coa_bun=$(command -v bun 2>/dev/null) || coa_bun=
-    elif [ -x "$HERE/../../bun/bun" ]; then coa_bun=$HERE/../../bun/bun; fi
+# copy_assets PROJECT DEST: copies assets.directory into DEST so serving DEST elsewhere finds it. When the directory is
+# inside the project (./public, ./dist/client), it is copied to the same relative path under DEST (and DEST/wrangler.jsonc
+# is left untouched unless its value would not resolve there from DEST, such as an absolute path, symlink or ".." segment).
+# When it is outside the project (../client, the folder a framework writes beside the server folder), it is copied into DEST
+# under its own name and DEST/wrangler.jsonc is rewritten to name the copy (./client). The copy is made in a temp folder
+# inside DEST and renamed over the target, and it carries a .sproutd-assets-copy marker: an earlier copy (or an empty
+# folder) is replaced, so a deleted asset does not linger, but a folder sproutd did not make (or a symlink/non-directory
+# parent) is refused, never deleted (with --out . an assets folder named src or dist must not take the user's folder of
+# that name with it). Dot-names and symlinks are skipped, as the compile kit skips them when it bakes the same directory.
+# Returns 0 when there is nothing to copy (including --out pointing at the project itself) or the copy is in place, 1 when
+# the directory is left for the caller to note (the project folder itself ".", missing, overlapping DEST, or no Bun to read
+# the wrangler file with: a cached build on a serve-only install), and 2 when a copy or the rewrite was tried and failed, or
+# the target was refused. When rewritten, only the one string value in the output wrangler file changes; its comments and
+# layout stay.
+copy_assets() {
+  ca_bun=$BUN
+  if [ -z "$ca_bun" ]; then
+    if [ -n "${SPROUTD_BUN:-}" ] && [ -x "$SPROUTD_BUN" ]; then ca_bun=$SPROUTD_BUN
+    elif [ "$USE_SYSTEM_BUN" = 1 ]; then ca_bun=$(command -v bun 2>/dev/null) || ca_bun=
+    elif [ -x "$HERE/../../bun/bun" ]; then ca_bun=$HERE/../../bun/bun; fi
   fi
-  [ -n "$coa_bun" ] || return 1
+  [ -n "$ca_bun" ] || return 1
   # shellcheck disable=SC2016 # JavaScript, not shell
-  "$coa_bun" -e '
+  "$ca_bun" -e '
     const fs = require("fs"), path = require("path");
     const [project, dest] = process.argv.slice(1);
     const wrangler = path.join(dest, "wrangler.jsonc");
@@ -396,24 +400,55 @@ copy_outside_assets() {
     if (!config || typeof config !== "object" || !("assets" in config)) process.exit(0);
     const directory = config.assets && config.assets.directory;
     if (typeof directory !== "string" || !directory) process.exit(1);
-    let projectReal, source;
+    let projectReal, source, destReal;
     try {
       projectReal = fs.realpathSync(project);
       source = fs.realpathSync(path.resolve(projectReal, directory));
       if (!fs.statSync(source).isDirectory()) process.exit(1);
+      destReal = fs.realpathSync(dest);
     } catch { process.exit(1); }
-    // Inside the project (or the project itself): left to the note, as before.
-    if (source === projectReal || source.startsWith(projectReal + path.sep)) process.exit(1);
-    let name = path.basename(source);
-    if (!name || ["module.so", "wrangler.jsonc", "wrangler.json", "build.json", "inputs"].includes(name)) name = "assets";
-    const destReal = fs.realpathSync(dest);
-    const target = path.join(destReal, name);
-    if (target !== source) {
+    // The project itself ("."): left to the note, so the build never copies project sources into the output.
+    if (source === projectReal) process.exit(1);
+    const inside = source.startsWith(projectReal + path.sep);
+    let rel, target, rewrite;
+    if (inside) {
+      const sub = path.relative(projectReal, source);
+      rel = "./" + sub.split(path.sep).join("/");
+      target = path.join(destReal, sub);
+      // Keep the wrangler file untouched when its path already resolves to target from destReal without "..".
+      const hasDotDot = directory.split(/[\\/]/).includes("..");
+      rewrite = hasDotDot || path.isAbsolute(directory) || path.resolve(destReal, directory) !== target;
+    } else {
+      let name = path.basename(source);
+      if (!name || ["module.so", "wrangler.jsonc", "wrangler.json", "build.json", "inputs"].includes(name)) name = "assets";
+      rel = "./" + name;
+      target = path.join(destReal, name);
+      rewrite = true;
+    }
+    if (target === source) {
+      // --out is the project itself (or resolves the assets directory onto itself): nothing to copy, and never
+      // rewrite the project'\''s own wrangler file in place.
+      if (destReal === projectReal) process.exit(0);
+    } else {
       // Copying a folder into itself, or replacing a folder the source sits in, would not end well: leave the note.
       if (target.startsWith(source + path.sep) || source.startsWith(target + path.sep)) process.exit(1);
+      // For a nested target (e.g. dist/public), refuse if any existing parent under destReal is a symlink or file,
+      // so we never write outside destReal or overwrite a user file.
+      const relParts = path.relative(destReal, target).split(path.sep);
+      const parentsSafe = () => {
+        let cur = destReal;
+        for (const part of relParts.slice(0, -1)) {
+          cur = path.join(cur, part);
+          let st;
+          try { st = fs.lstatSync(cur); } catch (e) { if (e.code === "ENOENT") return true; throw e; }
+          if (!st.isDirectory()) return false;
+        }
+        return true;
+      };
       // Only an earlier copy of ours (it carries the marker) or an empty folder may be replaced; anything else in
       // the way belongs to the user, so refuse rather than delete it.
       const replaceable = () => {
+        if (!parentsSafe()) return false;
         let st;
         try { st = fs.lstatSync(target); } catch (e) { if (e.code === "ENOENT") return true; throw e; }
         if (!st.isDirectory()) return false;
@@ -426,7 +461,7 @@ copy_outside_assets() {
           failure = `sproutd: refusing to replace ${target}: it was not made by sproutd (move it aside, or build into another --out folder)`;
         } else {
           tmp = fs.mkdtempSync(path.join(destReal, ".sproutd-assets-"));
-          const staged = path.join(tmp, name);
+          const staged = path.join(tmp, "assets");
           // The kit walk (kit/compile.ts walkAssets): no dot-names at any level, regular files and folders only,
           // so a .env, a .git or a symlink out of the assets folder is never copied into the output.
           fs.cpSync(source, staged, { recursive: true, filter: (from) => {
@@ -439,6 +474,7 @@ copy_outside_assets() {
           if (!replaceable()) {
             failure = `sproutd: refusing to replace ${target}: it was not made by sproutd (move it aside, or build into another --out folder)`;
           } else {
+            fs.mkdirSync(path.dirname(target), { recursive: true });
             fs.rmSync(target, { recursive: true, force: true });
             fs.renameSync(staged, target);
           }
@@ -450,6 +486,7 @@ copy_outside_assets() {
       }
       if (failure) { console.error(failure); process.exit(2); }
     }
+    if (!rewrite) process.exit(0);
     // Rewrite the one value: the "directory" string of the top-level "assets" object, found by scanning strings,
     // comments and brace depth, so a "directory" elsewhere (vars, a comment) is never touched.
     const skip = (i) => {
@@ -487,8 +524,8 @@ copy_outside_assets() {
       }
     }
     let out;
-    if (span && JSON.parse(text.slice(span.start, span.end)) === directory) out = text.slice(0, span.start) + JSON.stringify("./" + name) + text.slice(span.end);
-    else { config.assets.directory = "./" + name; out = JSON.stringify(config, null, 2) + "\n"; }
+    if (span && JSON.parse(text.slice(span.start, span.end)) === directory) out = text.slice(0, span.start) + JSON.stringify(rel) + text.slice(span.end);
+    else { config.assets.directory = rel; out = JSON.stringify(config, null, 2) + "\n"; }
     try { fs.writeFileSync(wrangler + ".tmp", out); fs.renameSync(wrangler + ".tmp", wrangler); }
     catch (e) { console.error(`sproutd: rewriting ${wrangler}: ${e.message}`); process.exit(2); }
   ' "$1" "$2"
@@ -555,6 +592,16 @@ projects_of() {
   esac
 }
 
+# has_prebuilt TARGET: the target is, or a folder that holds, an app compiled already (kind_of prebuilt), which is served with no compile.
+has_prebuilt() {
+  [ -d "$1" ] || return 1
+  case $(kind_of "$1") in
+    prebuilt) return 0 ;;
+    other) for hp_sub in "$1"/*/; do [ -d "$hp_sub" ] && [ "$(kind_of "${hp_sub%/}")" = prebuilt ] && return 0; done ;;
+  esac
+  return 1
+}
+
 # Serve options that take a value (src/sproutd-serve.h serve_main), so a value is never taken for a TARGET.
 takes_value() {
   case $1 in
@@ -593,6 +640,8 @@ cmd_serve() {
   TARGET may also be a project (its wrangler.json, wrangler.jsonc or wrangler.toml, and its source) or a folder of projects: each one whose
   source changed is compiled first (with sproutd's own Bun), into PROJECT/.sproutboat/build/sproutd/. Apps compiled
   already (module.so, wrangler.jsonc, build.json) are served as they are.
+  A project that does not compile is named, and the others are served; a previous build of it is served if it has one. serve
+  exits 1 only when nothing can be served.
   -w, --watch                    Recompile a project when its source changes; a failed compile keeps the last build serving.
                                  A save while a project compiles stops that compile and starts again from the newest
                                  source (other projects keep compiling). Projects compile one at a time, or two when 2.5 GiB of
@@ -604,7 +653,7 @@ cmd_serve() {
   --verbose                      With the daemon's --verbose (above): also print a line before each compile and the kit's notes
   --use-system-bun               Compile with the bun on PATH (Bun $BUN_MIN or later) instead of sproutd's own
   sproutd build TARGET [--out DIR]   Compile only; with --out, DIR gets the compiled app (a folder of projects: DIR/NAME each),
-                                     and a copy of an assets.directory outside the project, which the output wrangler file then names"
+                                     and a copy of its assets.directory (an outside one is rewritten in the output wrangler file)"
     exit 0
   fi
 
@@ -622,14 +671,45 @@ cmd_serve() {
   done
   IFS=$IFS_SAVE
 
-  failed=0
+  # One project that does not compile does not stop the others (sproutd#200): each compiles in a subshell, so an error in
+  # one (a die included) is that project's, and the rest are served. The kit is looked up here once, for the watch loop too.
+  if [ -n "$(printf '%s' "$projects" | tr -d '\n')" ]; then KIT=$(need_kit project 2>/dev/null && printf '%s\n' "$KIT") || KIT=; fi
+  failed='' tried='' served=0
   while IFS="$(printf '\t')" read -r dir wrangler; do
     [ -n "$dir" ] || continue
-    ensure_built "$dir" "$wrangler" || failed=1
+    if ( ensure_built "$dir" "$wrangler" ); then served=1; continue; else code=$?; fi
+    # Only an interrupt (the compile's own trap exits 130 on INT, TERM and HUP) stops serve: a compile killed for memory (137) or
+    # one that crashed is that project's failure, as in the watch loop.
+    [ "$code" != 130 ] || exit 130
+    failed=$failed$dir$nl
+    # A failed project keeps its previous build on disk (a compile writes to the cache, and only a success replaces the build).
+    if [ -f "$dir/.sproutboat/build/sproutd/module.so" ]; then served=1; fi
+    # The watch loop waits for this project's next change before it compiles it again.
+    if [ -n "$KIT" ] && source_hash "$dir" "$KIT" "$wrangler"; then tried=$tried$dir$(printf '\t')$hash$nl; fi
   done <<EOF
 $projects
 EOF
-  [ "$failed" = 0 ] || exit 1
+  if [ -n "$failed" ]; then
+    IFS=$nl
+    for t in $targets; do IFS=$IFS_SAVE; if has_prebuilt "$t"; then served=1; fi; IFS=$nl; done
+    IFS=$IFS_SAVE
+    # Nothing to serve at all: the errors above say why, and the exit says it to a service manager.
+    [ "$served" = 1 ] || exit 1
+    # With no compile kit nothing compiles on a save either: the watch loop is not started, and the line says to serve again.
+    if [ -z "$KIT" ]; then watch=0; fi
+    if [ "$watch" = 1 ]; then again="it compiles again on the next save"; else again="then run sproutd serve again"; fi
+    IFS=$nl
+    for dir in $failed; do
+      IFS=$IFS_SAVE
+      if [ -f "$dir/.sproutboat/build/sproutd/module.so" ]; then
+        say "sproutd: $(app_name "$dir") did not compile: its previous build is kept, and served if this sproutd can run it. Fix the error above; $again."
+      else
+        say "sproutd: $(app_name "$dir") is not served: it did not compile. Fix the error above; $again."
+      fi
+      IFS=$nl
+    done
+    IFS=$IFS_SAVE
+  fi
 
   [ -x "$DAEMON" ] || die "the daemon is not at $DAEMON (SPROUTD_DAEMON=PATH names it)"
   if [ "$watch" = 0 ]; then exec "$DAEMON" serve "$@"; fi
@@ -637,7 +717,7 @@ EOF
   # --watch: the daemon in the foreground, a loop beside it that recompiles a project whose source changed. The daemon
   # picks up the new module.so on its own (it watches PROJECT/.sproutboat/build/sproutd).
   parent=$$
-  watch_loop "$parent" "$targets" &
+  watch_loop "$parent" "$targets" "$tried" &
   wpid=$!
   # On the way out the loop stops its compiles and inotifywait (a moment), and this waits for that.
   trap 'kill "$wpid" 2>/dev/null || :; wait "$wpid" 2>/dev/null || :' EXIT
@@ -972,6 +1052,12 @@ watch_loop() {
   parent=$1 targets=$2
   set +e
   state=$(mktemp -d "${TMPDIR:-/tmp}/sproutd-watch.XXXXXX") || exit 1
+  # A project whose compile failed at the start ("DIR<TAB>HASH" lines) is not compiled again until its source changes.
+  while IFS="$(printf '\t')" read -r tdir thash; do
+    [ -n "$tdir" ] && printf '%s\n' "$thash" > "$state/$(printf '%s' "$tdir" | sha_in).tried"
+  done <<EOF
+$3
+EOF
   trap watch_cleanup EXIT
   trap 'exit 0' TERM INT HUP
   if sleep 0.1 2>/dev/null; then NAP=0.1 NAPS=10; fi
@@ -1023,8 +1109,9 @@ cmd_build() {
   TARGET is a project (a wrangler.json, wrangler.jsonc or wrangler.toml, or its directory) or a folder of projects.
   Without --out, the build goes to PROJECT/.sproutboat/build/sproutd/, where sproutd serve PROJECT finds it.
   With --out, DIR gets module.so, wrangler.jsonc and build.json (a folder of projects: DIR/NAME for each), which
-  sproutd serve DIR serves anywhere. An assets.directory outside the project (../client) is copied into DIR too and
-  the wrangler file there is rewritten to name the copy. --use-system-bun compiles with the bun on PATH (Bun $BUN_MIN or later)."
+  sproutd serve DIR serves anywhere. An assets.directory is copied into DIR too (at the same relative path when
+  inside the project, or by name with the output wrangler file rewritten when outside). --use-system-bun compiles
+  with the bun on PATH (Bun $BUN_MIN or later)."
         exit 0 ;;
       -*) die "build: unknown option $1 (usage: sproutd build TARGET [--out DIR])" ;;
       *) targets=$targets$1$nl; shift ;;
@@ -1047,6 +1134,16 @@ cmd_build() {
     if [ -d "$t" ] && [ "$(kind_of "$t")" = other ]; then folder=1; fi
     list=$(projects_of "$t")
     [ -n "$list" ] || die "$t: no wrangler.json, wrangler.jsonc or wrangler.toml in it or in its folders"
+    if [ -n "$out" ]; then
+      printf '%s\n' "$list" | while IFS="$(printf '\t')" read -r dir _; do
+        if [ "$folder" = 1 ]; then dest=${out%/}/$(app_name "$dir"); else dest=$out; fi
+        dir_real=$(CDPATH='' cd -P "$dir" 2>/dev/null && pwd) || dir_real=
+        dest_real=$(CDPATH='' cd -P "$dest" 2>/dev/null && pwd) || dest_real=
+        if [ -n "$dir_real" ] && [ "$dest_real" = "$dir_real" ]; then
+          die "build --out $dest is the project folder itself: build into another folder (for example ${dest%/}/dist or ./release/$(app_name "$dir"))"
+        fi
+      done || exit 1
+    fi
     printf '%s\n' "$list" | while IFS="$(printf '\t')" read -r dir wrangler; do
       need_kit "$(app_name "$dir")"
       hash=$(project_hash "$dir" "$KIT" "$wrangler")
@@ -1056,13 +1153,13 @@ cmd_build() {
       mkdir -p "$dest" || die "cannot make $dest"
       rm -f "$dest/wrangler.json"
       for f in wrangler.jsonc build.json module.so; do place "$from/$f" "$dest/$f"; done
-      coa_code=0
-      copy_outside_assets "$dir" "$dest" || coa_code=$?
-      if [ "$coa_code" = 1 ]; then
+      ca_code=0
+      copy_assets "$dir" "$dest" || ca_code=$?
+      if [ "$ca_code" = 1 ]; then
         if grep -q '"assets"' "$from/wrangler.jsonc" 2>/dev/null; then
           say "sproutd: note: $(app_name "$dir") has static assets: copy its assets.directory into $dest too (the build does not)"
         fi
-      elif [ "$coa_code" != 0 ]; then
+      elif [ "$ca_code" != 0 ]; then
         die "copying the assets.directory of $(app_name "$dir") into $dest failed"
       fi
       say "sproutd: $(app_name "$dir") -> $dest"
@@ -1231,7 +1328,9 @@ cmd_service_install() {
   chmod 700 "$svc_state"
   # ExecStart goes through current, so an upgrade is a new current and a restart. KillMode=mixed: SIGTERM goes to the daemon
   # alone, which drains its own workers (5 s of delay and up to 10 s of drain, see docs/operations.md); what is left after
-  # TimeoutStopSec is killed. Restart=on-failure with a pause, so a taken port does not spin.
+  # TimeoutStopSec is killed. Restart=on-failure with a pause, so a taken port does not spin. OOMPolicy=continue: when the kernel kills
+  # one process of the unit for memory (a compile, a worker), systemd leaves the rest running instead of stopping the whole unit, so
+  # the other apps stay up (systemd 243 or later; an older one ignores the line with a warning in the journal).
   svc_want=$(cat <<EOF
 [Unit]
 Description=sproutd, the Workers-compatible runtime
@@ -1244,6 +1343,7 @@ ExecStart=$svc_share/current/daemon/bin/sproutd serve $svc_apps --state $svc_sta
 Restart=on-failure
 RestartSec=2
 KillMode=mixed
+OOMPolicy=continue
 TimeoutStopSec=20
 SyslogIdentifier=sproutd
 

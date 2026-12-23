@@ -106,6 +106,7 @@ ExecStart=${share}/current/daemon/bin/sproutd serve ${share}/apps --state ${shar
 Restart=on-failure
 RestartSec=2
 KillMode=mixed
+OOMPolicy=continue
 TimeoutStopSec=20
 SyslogIdentifier=sproutd
 

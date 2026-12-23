@@ -70,7 +70,7 @@ mount belong to the container user in a rootless setup.
 | In the container | Holds | Notes |
 | --- | --- | --- |
 | `/apps` | the folder of apps to serve: `NAME/module.so`, `NAME/wrangler.jsonc` and `NAME/build.json` for each app (with `:latest`, projects too) | read-only is fine for `:slim` |
-| `/data` | state: KV, D1, R2, Durable Objects and queues, the admin socket and token | the only place the daemon writes |
+| `/data` | state: KV, D1, R2, Durable Objects and queues, the admin socket and token | where the daemon keeps its state; the `:slim` image also writes to `/tmp` (the read-only example below mounts a tmpfs there) |
 | `/cache` (`:latest`) | compiled builds, the compile kit's cache, Zig | keep it in a volume |
 
 The default command is `serve --listen 0.0.0.0:8787 --data-dir /data /apps`. The daemon's own default address is `127.0.0.1`, which a

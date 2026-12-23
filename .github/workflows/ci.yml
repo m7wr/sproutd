@@ -158,7 +158,8 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           repository: sproutboat/packages
-          ref: main
+          # Follows PORFFOR_PACKAGES_COMMIT in build/deps.ts (test/deps-download.test.ts keeps the two in step).
+          ref: 0445b7fac1267d891d7bd86051ff10a95edc2715
           path: .sproutboat-packages
           sparse-checkout: packages/toolchain/vendor
       - name: Seed the patched Porffor tarball
@@ -212,6 +213,8 @@ jobs:
       # --- C++ header unit tests (self-contained, no build output, no root) ---
       - name: "C++ test: host route matching"
         run: c++ -std=c++17 -Wall -Wextra -Werror -o "$RUNNER_TEMP/host-routes-test" test/host-routes-test.cpp && "$RUNNER_TEMP/host-routes-test"
+      - name: "C++ test: strict number parsing"
+        run: c++ -std=c++17 -Wall -Wextra -Werror -o "$RUNNER_TEMP/strict-number-test" test/strict-number-test.cpp && "$RUNNER_TEMP/strict-number-test"
       - name: "C++ test: due note parsing"
         run: c++ -std=c++17 -Wall -Wextra -Werror -o "$RUNNER_TEMP/due-note-test" test/due-note-test.cpp && "$RUNNER_TEMP/due-note-test"
       - name: "C++ test: fork server path guard"
@@ -245,12 +248,21 @@ jobs:
       # An app's own listen port: what may be asked for and who keeps a port when two ask (src/app-ports.h).
       - name: "C++ test: app ports"
         run: c++ -std=c++17 -Wall -Wextra -Werror -o "$RUNNER_TEMP/app-ports-test" test/app-ports-test.cpp && "$RUNNER_TEMP/app-ports-test"
+      # Which runtime ABI a compiled app was built for, read from module.so and module-a.so (src/module-abi.h).
+      - name: "C++ test: module ABI"
+        run: c++ -std=c++17 -Wall -Wextra -Werror -o "$RUNNER_TEMP/module-abi-test" test/module-abi-test.cpp && "$RUNNER_TEMP/module-abi-test"
       # What the frontend accepts of a worker's reply (src/reply-rules.h).
       - name: "C++ test: reply rules"
         run: c++ -std=c++17 -Wall -Wextra -Werror -o "$RUNNER_TEMP/reply-rules-test" test/reply-rules-test.cpp && "$RUNNER_TEMP/reply-rules-test"
       # A request body's hold on its app's in-flight count goes back exactly once (src/body-hold.h).
       - name: "C++ test: body hold"
         run: c++ -std=c++17 -Wall -Wextra -Werror -o "$RUNNER_TEMP/body-hold-test" test/body-hold-test.cpp && "$RUNNER_TEMP/body-hold-test"
+      # The limit ranges `sproutd serve` and the daemon share (src/limit-ranges.h).
+      - name: "C++ test: limit ranges"
+        run: c++ -std=c++17 -Wall -Wextra -Werror -o "$RUNNER_TEMP/limit-ranges-test" test/limit-ranges-test.cpp && "$RUNNER_TEMP/limit-ranges-test"
+      # The per-app counters and event rings the frontend reports (src/app-stats.h).
+      - name: "C++ test: app stats"
+        run: c++ -std=c++17 -Wall -Wextra -Werror -o "$RUNNER_TEMP/app-stats-test" test/app-stats-test.cpp && "$RUNNER_TEMP/app-stats-test"
       # --- Bun unit tests (no daemon, no infra) ---
       - name: "Unit test: split-unit shapes"
         run: bun test test/split-unit.test.ts
@@ -286,7 +298,7 @@ jobs:
         run: bun test/term-signals-smoke.ts out/ci/generation/native-host
       - name: "Smoke: build-lever gate"
         run: bun test/compile-levers-gate.ts out/ci/generation
-      # An idle worker wakes about 0.45 times a second, not twice, with the stand-in runtime (proof/serve-module.so). Linux, no root.
+      # An idle worker wakes about 0.2 times a second, not twice, with the stand-in runtime (proof/serve-module.so), and holds no 4 s sweep timer. Linux, no root.
       # The wake-tail half (--part tail) is timing on one pinned CPU and --part do needs a compiled Durable Object app: both are run by hand.
       - name: "Smoke: idle wakeups"
         run: bun test/idle-wake-smoke.ts out/ci/generation/native-host --part idle
@@ -485,9 +497,9 @@ jobs:
         run: |
           set -euo pipefail
           for t in \
-            host-routes-test due-note-test fork-guard-test config-dropin-test state-root-test gate-client-test not-owner-test shard-test \
+            host-routes-test strict-number-test due-note-test fork-guard-test config-dropin-test state-root-test gate-client-test not-owner-test shard-test \
             log-stamp-test egress-limit-test isolation-test parent-guard-test app-copies-test \
-            sproutd-wrangler-test assets-serve-test listen-probe-test app-ports-test reply-rules-test body-hold-test; do
+            sproutd-wrangler-test assets-serve-test listen-probe-test app-ports-test reply-rules-test body-hold-test app-stats-test module-abi-test; do
             c++ -std=c++17 -Wall -Wextra -g -O1 -fno-omit-frame-pointer \
               -fsanitize=address,undefined -o "$RUNNER_TEMP/$t" "test/$t.cpp"
             "$RUNNER_TEMP/$t"

@@ -6,7 +6,7 @@ host agent that turns them into deltas). This page is the contract for that read
 
 ## What is counted
 
-Aggregates only. No URL, header, address or body is counted, and an exception event carries a message cut to 200 bytes. The
+Aggregates only. No URL, header, address or body is counted, and an exception event carries a message cut to 200 bytes; for an uncaught exception the message is the fixed text `uncaught exception (the sprout's own log has the message)`, and the app's own log has the error. The
 counters are always on: a few integer increments of fixed size on the request path, with no allocation and no lock.
 
 ## The verb
@@ -41,7 +41,7 @@ Both answer `ok ` and one JSON object:
 - `mem`, `pk`, `lim`: the worker's memory in bytes now (a gauge, from its cgroup), its peak, and the app's memory limit.
 - `next`: the next time work is due for the app (0 when none).
 - `copies`: only on a host with app copies enabled (`on`, `max`, `now`, `peak`, `spawned`, `retired`, `crashed` and a `refused` object).
-- `egress`: only when the host keeps outbound-connection meters for the app: `conn` (open now), `refused`, `rate` (rate limited), `busy`, `failed`.
+- `egress`: only when the host keeps outbound-connection meters for the app: `conn` (connections opened, cumulative since the daemon started), `refused`, `rate` (rate limited), `busy`, `failed`.
   Counts only, no bytes and no address.
 - `ev`: only once the app has had an event: `exc` and `trig`, each the last 20 events, oldest first, as
   `{"seq","at","status","outcome","ms","msg"}`.

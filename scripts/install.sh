@@ -267,7 +267,8 @@ main() {
     say "(nothing else to install; the first compile downloads Zig). A start with unchanged source compiles nothing."
   else
     say "Installed serve-only (--no-bun): sproutd serves apps compiled already (sproutd build elsewhere, then copy the output)."
-    say "To compile here, re-run the installer without --no-bun, or pass --use-system-bun to use a Bun $BUN_VERSION+ on PATH."
+    say "To compile here, re-run the installer without --no-bun, or give sproutd a Bun of your own: sproutd serve --use-system-bun (and sproutd build --use-system-bun)"
+    say "compile with the bun on your PATH, and say which version they need if that one is too old."
   fi
   say
   if [ "$with_bun" = 1 ]; then say "  sproutd serve ./hello"; else say "  sproutd serve ./release      (a folder of apps from sproutd build --out)"; fi

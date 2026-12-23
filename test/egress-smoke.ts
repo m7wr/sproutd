@@ -177,6 +177,12 @@ try {
   const before2 = seen.length;
   ({ status, body } = await get(port, "a.localhost", `/?url=${local}/private`));
   check("without egress-allow a private address is refused before connecting", status === 502 && body.includes("private or reserved") && body.includes("127.0.0.1") && seen.length === before2, `${status} ${body}`);
+  check("the refusal names the egress-allow config line, not SB_EGRESS_ALLOW", body.includes("'egress-allow 127.0.0.1'") && !body.includes("SB_EGRESS_ALLOW"), body);
+  // The host's log line for the refused connection: the app, the destination, the rule and the config line; a repeat inside a minute adds none.
+  await get(port, "a.localhost", `/?url=${local}/private`); await sleep(300);
+  const refusalLines = readFileSync(join(root, "strict.log"), "utf8").split("\n").filter((l) => l.startsWith("egress: app a: outbound connection to 127.0.0.1:"));
+  check("the host logs one line for the refused outbound connection, naming the app, the rule and the config line",
+    refusalLines.length === 1 && refusalLines[0].includes(`127.0.0.1:${up} refused by the private-address rule`) && refusalLines[0].includes("'egress-allow 127.0.0.1'") && !refusalLines[0].includes("SB_EGRESS_ALLOW"), refusalLines);
   check("public HTTPS still works", (await get(port, "out.localhost", "/")).body.startsWith("example.com answered with 200"));
   if (uids !== null) {
     const scope = `/sys/fs/cgroup/user.slice/user-${getuid}.slice/user@${getuid}.service/app.slice/${host.unit}.scope`;

@@ -4,7 +4,7 @@ Thanks for contributing. sproutd compiles Workers-style JavaScript to native cod
 
 ## Quick start checklist
 
-You need [Bun](https://bun.sh) 1.4.5 (the version CI pins), a C++17 compiler, `bash`, `python3` (only for the lint script and the generation build's template step) and network access for the pinned archives. The daemon runs on Linux (x86-64 and arm64); the build cross-compiles on macOS.
+You need [Bun](https://bun.sh) 1.4.5 (the version CI pins), a C++17 compiler, `bash` and network access for the pinned archives. The daemon runs on Linux (x86-64 and arm64); the build cross-compiles on macOS.
 
 - [ ] Clone and install: `git clone https://github.com/sproutboat/sproutd.git && cd sproutd && bun install --frozen-lockfile`
 - [ ] Typecheck and lint: `bun run typecheck && bun run lint:scripts`
@@ -13,6 +13,7 @@ You need [Bun](https://bun.sh) 1.4.5 (the version CI pins), a C++17 compiler, `b
 - [ ] Rust changes (`deploy/api-rs`): `(cd deploy/api-rs && cargo fmt && cargo clippy --locked --all-targets -- -D warnings && cargo test --locked)`
 - [ ] Generated files stay untouched: do not hand-edit `inputs/shared-prelude.js`, `inputs/expected*.json` or `test/corpus/**/*.generated.js` (origins are in `inputs/PROVENANCE.md`). If your change moves the native-host digest, leave `inputs/expected.json` and `inputs/expected-aarch64.json` alone: a maintainer updates them with the `.github/workflows/repin-native-host.yml` workflow.
 - [ ] Open a **draft** pull request, one logical change per PR, and link the issue it fixes. Say in the description what you ran and what you saw; do not claim tests pass unless you ran them.
+- [ ] Leave **Allow edits from maintainers** ticked on your pull request. A maintainer may push small fixes (a changelog line, wrapped lines, typos) to your branch, and will say in a comment what was changed. Larger changes stay with you.
 - [ ] Keep secrets and other people's private data out of code, tests, logs and issues.
 - [ ] Add a sign-off line to each commit with `git commit -s` (certifies the [Developer Certificate of Origin](https://developercertificate.org/)). Maintainers review sign-offs; CI does not enforce them.
 
