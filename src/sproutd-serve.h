@@ -26,6 +26,8 @@
 #pragma once
 #include "app-ports.h"
 #include "assets-serve.h"
+#include "limit-ranges.h"
+#include "module-abi.h"
 #include "sha256.h"
 #include "sproutd-wrangler.h"
 #include <algorithm>
@@ -149,7 +151,7 @@ static bool ok_reply(const std::string& reply) { return !reply.compare(0, 2, "ok
 struct Desired {
   std::string id, dir, module, wrangler;
   std::string release;  // the release directory's name when the app is served from `current/` (empty for the flat layout)
-  std::vector<std::string> routes, services, notes;
+  std::vector<std::string> routes, services, notes, alerts;  // alerts: notes that are said without --verbose
   std::string assets;  // the daemon's config token for the app's static assets (assetsrv::encode), empty for none
   // The app's environment (wrangler vars, .dev.vars, secrets.env, merged: the daemon's secrets file as text; empty for none).
   std::string env_text;
@@ -254,6 +256,7 @@ static bool read_app(const std::string& dir, const std::string& wrangler_overrid
   d.cpu_ms = c.cpu_ms;
   d.port = c.dev_port;
   d.notes = c.notes;
+  d.alerts = c.alerts;
   // The environment: the file's string vars, then .dev.vars (Wrangler's local secrets file), then secrets.env (the daemon's format), later ones winning.
   sproutd::EnvList vars = c.vars, dev_vars, secrets_env;
   const std::string dev_path = dir + "/.dev.vars", secrets_path = dir + "/secrets.env";
@@ -294,7 +297,37 @@ struct Scan {
   std::set<std::string> building;
   std::set<std::string> held;  // directories whose files cannot be served as written right now (a bad wrangler file, a malformed secrets.env)
   std::map<std::string, std::string> why_held;  // held directory -> what is wrong (`POST /reload/ID` answers with it)
+  bool incomplete = false;  // a target could not be read (not "it is gone"): what the scan did not list is unknown, so nothing is removed on its word
+  std::map<std::string, std::string> held_id;  // held directory -> the app id its files name, when they could be read that far (an app held for its ABI)
 };
+
+// The line for an app whose module was built for another runtime ABI (src/module-abi.h), or "" to serve it. Such an app is held with this
+// reason (named, and an earlier version of it keeps serving) instead of reaching a worker that aborts with status 134 and is started
+// again on each request. The runtime's ABI is read once; a module's again only when its file changes.
+static std::string other_abi_refusal(const Options& o, const Desired& d) {
+  static std::string runtime_dir;
+  static std::vector<std::string> runtime;
+  if (runtime_dir != o.runtime) {
+    runtime_dir = o.runtime;
+    std::string bytes;
+    runtime = read_file(o.runtime + "/module-a.so", bytes) ? moduleabi::abi_strings(bytes) : std::vector<std::string>();
+  }
+  struct Seen { std::string stamp; std::vector<std::string> strings; bool holds_runtime = false; };
+  static std::map<std::string, Seen> seen;  // module path -> what its file held at that stamp
+  auto& e = seen[d.module];
+  const std::string stamp = stamp_of(d.module);
+  if (e.stamp != stamp) {
+    std::string bytes;
+    e = Seen();
+    e.stamp = stamp;
+    if (read_file(d.module, bytes)) {
+      e.strings = moduleabi::abi_strings(bytes);
+      e.holds_runtime = runtime.size() == 1 && moduleabi::holds(bytes, runtime[0]);
+    }
+  }
+  const moduleabi::Check c = moduleabi::compare(e.strings, runtime, e.holds_runtime);
+  return c.verdict == moduleabi::Verdict::other ? moduleabi::refusal(d.id, d.module, c, d.release) : "";
+}
 
 // Every target, now.
 static Scan scan(const Options& o) {
@@ -313,9 +346,10 @@ static Scan scan(const Options& o) {
     Desired d;
     std::string problem;
     bool building = false;
-    if (read_app(dir, wrangler, o.experimental, d, problem, building)) add(std::move(d), dir);
+    // A module built for another runtime ABI is held like a broken file, with the reason (sproutd#200).
+    if (read_app(dir, wrangler, o.experimental, d, problem, building) && (problem = other_abi_refusal(o, d)).empty()) add(std::move(d), dir);
     else if (building) s.building.insert(dir);
-    else { s.problems.push_back(problem); s.held.insert(dir); s.why_held[dir] = problem; }
+    else { s.problems.push_back(problem); s.held.insert(dir); s.why_held[dir] = problem; if (!d.id.empty()) s.held_id[dir] = d.id; }
   };
   for (const std::string& t : o.targets) {
     if (is_file(t)) one(dirname_of(t), t);  // a wrangler file: one app, its directory
@@ -324,14 +358,27 @@ static Scan scan(const Options& o) {
       else {
         s.watch_dirs.push_back(t);
         std::vector<std::string> names;
+        // A folder that cannot be listed (or listed to the end) says nothing about which apps are in it: see Scan::incomplete.
+        int listing = 0;
         if (DIR* d = opendir(t.c_str())) {
+          errno = 0;
           while (dirent* e = readdir(d)) if (e->d_name[0] != '.') names.push_back(e->d_name);
+          listing = errno;
           closedir(d);
-        }
+        } else listing = errno;
+        if (listing) { s.incomplete = true; s.problems.push_back(t + ": cannot read the folder (" + strerror(listing) + "); no app is removed while it cannot be read"); }
         std::sort(names.begin(), names.end());
-        for (const std::string& n : names) if (is_dir(t + "/" + n)) one(t + "/" + n, "");
+        for (const std::string& n : names) {
+          struct stat st;
+          if (stat((t + "/" + n).c_str(), &st)) { if (errno != ENOENT && errno != ENOTDIR) s.incomplete = true; continue; }  // a link to nothing is not an app; an entry that cannot be looked at is not known to be gone
+          if (S_ISDIR(st.st_mode)) one(t + "/" + n, "");
+        }
       }
-    } else s.problems.push_back(t + ": no such file or directory");
+    } else {
+      struct stat st;
+      if (stat(t.c_str(), &st) && errno != ENOENT && errno != ENOTDIR) { s.incomplete = true; s.problems.push_back(t + ": cannot be read (" + strerror(errno) + "); no app is removed while it cannot be read"); }
+      else s.problems.push_back(t + ": no such file or directory");
+    }
   }
   // A route can belong to one app: the first app by id keeps it, a later one is told. (A config that routed one name to two apps would not start.)
   std::map<std::string, std::string> taken;
@@ -429,6 +476,17 @@ struct Serve {
     for (const auto& n : doomed) unlink((mods + "/" + n).c_str());
   }
 
+  // The address of each route: HOST or HOST/PREFIX on this serve's port, as a browser or curl takes it ("visits.localhost" -> "http://visits.localhost:8787/").
+  static std::string urls(const std::vector<std::string>& routes, long port) {
+    if (routes.empty()) return "(no host name)";
+    std::string out;
+    for (const auto& r : routes) {
+      const size_t slash = r.find('/');
+      const std::string host = r.substr(0, slash);
+      out += (out.empty() ? "" : " ") + std::string("http://") + host + ":" + std::to_string(port) + (slash == std::string::npos ? "/" : r.substr(slash) + (r.back() == '/' ? "" : "/"));
+    }
+    return out;
+  }
   static std::string join(const std::vector<std::string>& v, const char* sep) { std::string out; for (const auto& s : v) { if (!out.empty()) out += sep; out += s; } return out; }
   std::string limits_words(const Desired& d) const {
     std::string w;
@@ -480,9 +538,19 @@ struct Serve {
     return c;
   }
 
+  std::map<std::string, std::string> held_said;  // held directory -> the reason said for it: forgotten once the directory is served again, so a second hold is said again
   void report(const Scan& s) {
+    for (auto it = held_said.begin(); it != held_said.end();) {
+      if (s.held.count(it->first)) { ++it; continue; }
+      reported.erase(it->second);
+      it = held_said.erase(it);
+    }
+    for (const auto& [dir, why] : s.why_held) held_said[dir] = why;
     for (const auto& p : s.problems) if (reported.insert(p).second) say("skipped: " + p);
-    for (const auto& [id, d] : s.apps) for (const auto& n : d.notes) if (reported.insert(id + ": " + n).second && o.verbose) say(id + ": " + n);
+    for (const auto& [id, d] : s.apps) {
+      for (const auto& n : d.alerts) if (reported.insert(id + ": " + n).second) say(id + ": " + n);
+      for (const auto& n : d.notes) if (reported.insert(id + ": " + n).second && o.verbose) say(id + ": " + n);
+    }
   }
 
   // ---- watching ----
@@ -768,6 +836,7 @@ struct Serve {
     }
     // Apps the daemon holds that the folder no longer has: removed after the grace period (never at once: a swap renames the old folder away first).
     if (!only.empty()) return;
+    if (s.incomplete) return;  // a target could not be read this round (said by report): an app missing from it is not known to be gone
     for (const auto& [id, l] : live) {
       if (s.apps.count(id)) continue;
       bool building_here = false;
@@ -1053,7 +1122,7 @@ struct Serve {
       // Not an app the folder describes now: a folder that is still being built, or one whose files cannot be served as written, answers with what is wrong.
       Scan again = scan(o);
       for (const auto& b : again.building) if (basename_of(b) == id) { respond_json(c.fd, 200, "OK", result_row(id, Outcome{"refused", "no module.so in " + b + " yet (the build has not finished)", ""}, true)); return true; }
-      for (const auto& h : again.held) if (basename_of(h) == id) { respond_json(c.fd, 200, "OK", result_row(id, Outcome{"refused", again.why_held[h], ""}, true)); return true; }
+      for (const auto& h : again.held) if (basename_of(h) == id || (again.held_id.count(h) && again.held_id[h] == id)) { respond_json(c.fd, 200, "OK", result_row(id, Outcome{"refused", again.why_held[h], ""}, true)); return true; }
       respond_json(c.fd, 404, "Not Found", "{\"ok\":false,\"id\":" + jstr(id) + ",\"error\":\"no app with this id in the folders sproutd serve watches\"}");
       return true;
     }
@@ -1175,7 +1244,7 @@ static std::string fields_help() {
   list("  served from the file (read at serve time; binding names are checked against build.json):", 'S');
   list("  taken by the build (the compiled module carries them; serve has nothing to do):", 'B');
   list("  meaningless when self-hosted (accepted quietly):", 'H');
-  list("  no engine here (the build refuses them; serve takes only an app already compiled that names one, and says so at start with --verbose):", 'U');
+  list("  no engine here (the build refuses them; serve takes only an app already compiled that names one, and says so at start: vpc_services and vpc_networks always, the others with --verbose):", 'U');
   out += "  partly served: need --experimental, and an app that uses one without the flag is refused:\n";
   for (const auto& r : sproutd::field_table()) if (r.kind == 'P') out += std::string("    ") + r.name + ": " + r.caveat + "\n";
   for (const auto& r : sproutd::field_table()) if (r.kind == 'S' && r.caveat[0]) out += std::string("  note: ") + r.name + ": " + r.caveat + "\n";
@@ -1239,14 +1308,6 @@ static std::string help_text() {
     "  (and are not applied), and baked assets over the module's static-data budget are refused at build; see docs/operations.md, \"Static assets\".\n"
     "  Apps run with rlimits only\n"
     "  (no uid, cgroup, Landlock or seccomp): run apps you trust.\n";
-}
-
-static bool parse_number(const char* text, long lo, long hi, long& out) {
-  char* end = nullptr;
-  const long v = strtol(text, &end, 10);
-  if (!text[0] || *end || v < lo || v > hi) return false;
-  out = v;
-  return true;
 }
 
 // [HOST:]PORT, [V6]:PORT, HOST, or PORT. HOST is an IP literal.
@@ -1341,7 +1402,7 @@ static int serve_main(int argc, char** argv) {
   if (const char* env = getenv("SPROUTD_VERBOSE")) o.verbose = !strcmp(env, "1");
   for (int i = 2; i < argc; i++) {
     const std::string a = argv[i];
-    auto value = [&](long lo, long hi, long& out) { if (i + 1 >= argc || !parse_number(argv[i + 1], lo, hi, out)) { fprintf(stderr, "sproutd: %s needs a number from %ld to %ld\n", a.c_str(), lo, hi); return false; } i++; return true; };
+    auto value = [&](long lo, long hi, long& out) { std::string why; if (!parse_option_number(a, i + 1 < argc ? argv[i + 1] : nullptr, lo, hi, out, why)) { fprintf(stderr, "sproutd: %s\n", why.c_str()); return false; } i++; return true; };
     if (a == "--listen") {
       std::string error;
       if (i + 1 >= argc || !parse_listen(argv[i + 1], o.listen_host, o.port, error)) { fprintf(stderr, "sproutd: --listen needs [HOST:]PORT (HOST an IP address)%s%s\n", error.empty() ? "" : ": ", error.c_str()); return 2; }
@@ -1363,9 +1424,9 @@ static int serve_main(int argc, char** argv) {
     else if (a == "--shutdown-delay-ms") { if (!value(0, 120000, o.shutdown_delay_ms)) return 2; }
     else if (a == "--runtime" && i + 1 < argc) o.runtime = argv[++i];
     else if (a == "--reap-ms") { if (!value(1, 86400000, o.reap_ms)) return 2; }
-    else if (a == "--memory-mb") { if (!value(1, 65536, o.memory_mb)) return 2; }
-    else if (a == "--cpu-ms") { if (!value(1, 600000, o.cpu_ms)) return 2; }
-    else if (a == "--wall-ms") { if (!value(1, 3600000, o.wall_ms)) return 2; }
+    else if (a == "--memory-mb") { if (!value(LIMIT_MEMORY_MB.lo, LIMIT_MEMORY_MB.hi, o.memory_mb)) return 2; }  // the daemon's ranges (src/limit-ranges.h)
+    else if (a == "--cpu-ms") { if (!value(LIMIT_CPU_MS.lo, LIMIT_CPU_MS.hi, o.cpu_ms)) return 2; }
+    else if (a == "--wall-ms") { if (!value(LIMIT_WALL_MS.lo, LIMIT_WALL_MS.hi, o.wall_ms)) return 2; }
     else if (a == "--rescan-ms") { if (!value(100, 600000, o.rescan_ms)) return 2; }
     else if (a == "--remove-grace-ms") { if (!value(0, 3600000, o.grace_ms)) return 2; }
     else if (!a.empty() && a[0] == '-') { fprintf(stderr, "sproutd: unknown option %s\n", a.c_str()); usage(); return 2; }
@@ -1441,11 +1502,15 @@ static int serve_main(int argc, char** argv) {
     std::map<std::string, Serve::LivePort> opened;
     S.read_ports(opened);
     const std::string shown_host = shown.find(':') != std::string::npos ? "[" + shown + "]" : shown;
+    bool routed = false;
     for (const auto& [id, d] : first.apps) {
       auto p = opened.find(id);
-      say("  " + id + " <- " + Serve::join(d.routes, " ") + (p != opened.end() && p->second.open ? " and http://" + shown_host + ":" + std::to_string(p->second.port) : ""));
+      say("  " + id + " -> " + Serve::urls(d.routes, port) + (p != opened.end() && p->second.open ? " and http://" + shown_host + ":" + std::to_string(p->second.port) + "/" : ""));
+      if (!d.routes.empty()) routed = true;
       if (p != opened.end() && !p->second.open) say("  " + id + ": " + p->second.why + "; the app is served by hostname without its port");
     }
+    // The address above answers 404 on its own: the frontend picks the app from the Host header. Said once, since this was the first thing a new user hit.
+    if (routed) say("apps are routed by host name: open an address listed above; a request to http://" + shown_host + ":" + std::to_string(port) + "/ or with another Host answers 404");
   }
   if (o.listen_host != "127.0.0.1" && o.listen_host != "::1") {
     // The apps' own ports are bound on the same addresses as the main port: each is one more door, with no TLS, to one app.

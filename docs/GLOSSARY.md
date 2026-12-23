@@ -168,8 +168,8 @@ not treated as authority.
   file, which the daemon reads for the worker (`B11`).
 
 - **sandbox / provider / isolation / pin**: the per-worker isolation sits behind
-  `src/sandbox-provider.h`, a C ABI table of hooks (version 1). Two providers are compiled
-  in: the hardened one (outside this repository: per-app uid, Landlock, seccomp, cgroup,
+  `src/sandbox-provider.h`, a C ABI table of hooks (version 1). Two providers exist: the hardened one (outside this repository, compiled in by a build
+  that has its header: per-app uid, Landlock, seccomp, cgroup,
   disk quota) and the open one (`src/sandbox-open.h`: rlimits only, reported as
   `shared-uid`). The **isolation pin** (`isolation full`, design 041) makes a host that
   cannot provide every layer refuse to start.
@@ -204,8 +204,8 @@ docs say about them.
 | **design 11** | Put the prelude in the host and compile only the app's own units, instead of packing the whole runtime into every app | the archived alpha 23 notes |
 | **design 023** | "Deploy without dropping requests": what one app's redeploy does to the requests around it (queueing, the drain window, a failed version) | `docs/operations.md`, `test/deploy-drain-smoke.ts` |
 | **design 029** | Storage replication and capture: the acknowledgement gate, the read lease, the spool, and the host side of each | `src/native-host.cpp`, `docs/bindings.md`, `test/storage-s*-smoke.ts` |
-| **design 030** | CPU limits: `cpu.max` per worker cgroup, the host's `cpu.weight`, the rolling budget | `docs/operations.md`, the hardened provider (outside this repository) |
-| **design 039** | Outbound connection rules (A3): every port but 25, never the host's own addresses, rate and byte limits | `src/egress-limit.h`, `src/native-host.cpp` |
+| **design 030** | CPU limits: `cpu.max` per worker cgroup, the host's `cpu.weight`, the rolling budget | `src/native-host.cpp`, `test/cpu-limits-smoke.ts`, the hardened provider (outside this repository) |
+| **design 039** | Outbound connection rules (A3): every port but 25, never the host's own addresses, a connection rate limit (no byte count) | `src/egress-limit.h`, `src/native-host.cpp` |
 | **design 041** | The isolation pin: what the host gives its workers, probed at start, and `isolation full` refusing a host that lacks a layer | `src/isolation.h`, `docs/operations.md` |
 | **design 048** | Copies of a busy app: several workers for one app, with a nested cgroup layout and a primary/extra distinction | `src/app-copies.h`, `src/sandbox-provider.h` |
 | **design 051** | Sharding: the shard key is the account, and apps are not the shard key (`Q13`, decided 2026-11-30) | `src/shard.h`, `test/shard-test.cpp` |
@@ -263,7 +263,7 @@ private; a few codes are only ever a pointer, and are marked so.
 
 | Code | Meaning | Where it appears |
 |---|---|---|
-| **A3** | Outbound connection rules: every port but 25, never the host's own addresses, rate/byte limits (design 039) | `src/egress-limit.h`, `src/native-host.cpp`, `docs/operations.md` |
+| **A3** | Outbound connection rules: every port but 25, never the host's own addresses, a connection rate limit (no byte count) (design 039) | `src/egress-limit.h`, `src/native-host.cpp` |
 | **A4** | Per-app private preallocation instead of shared page cache | the hardened provider (outside this repository), `build/sync-prelude.ts` |
 | **A5** | Cloudflare-examples admission tier (see above) | the qualification run, `PARITY.md` |
 | **A7** | Density target: keep at least 2× workerd's apps per GiB | `PARITY.md` |
@@ -273,7 +273,7 @@ private; a few codes are only ever a pointer, and are marked so.
 | **B4** | Storage bindings: D1, KV, R2 | `docs/bindings.md`, `PARITY.md` |
 | **B5** | Service bindings and RPC between apps on one host | `docs/bindings.md`, `test/service-smoke.ts` |
 | **B6** | Overloaded: **hot apps**, several workers for a busy app (`PARITY.md`), and **idle reaping** (`test/reap-smoke.ts`); "plan 013 B6" is a third, unrelated request-hop item | `PARITY.md`, `test/reap-smoke.ts`, `docs/bindings.md` |
-| **B7** | Per-app CPU limit (`cpu.max`) and a rolling CPU budget | the hardened provider (outside this repository), `docs/operations.md` |
+| **B7** | Per-app CPU limit (`cpu.max`) and a rolling CPU budget | the hardened provider (outside this repository), `src/native-host.cpp`, `test/cpu-limits-smoke.ts` |
 | **B9, B16** | Porffor/CPU-heavy-code performance (with `P4`, `D-5`) | `PARITY.md` |
 | **B10** | The frontend hands the worker an open egress socket, checked with the runtime's own table | the hardened provider (outside this repository), `docs/bindings.md` |
 | **B11** | `secrets.env` → app environment | `src/native-host.cpp`, `docs/operations.md` |

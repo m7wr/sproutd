@@ -8,7 +8,9 @@
 //   - an app opens at most 200 connections at once and 50 a second; another app is not slowed; the bucket refills;
 //   - the counters in `stats`.
 // The cap of six connections in setup is covered by test/egress-limit-test.cpp: a worker asks one question at a time, so it is not reachable here.
+import { readFileSync } from "node:fs";
 import { createServer } from "node:net";
+import { join } from "node:path";
 import { check, cleanup, finish, scratchDir, sleep, startDaemon } from "./smoke-host";
 
 const [hostBin, module] = process.argv.slice(2);
@@ -21,6 +23,7 @@ const listener = createServer((c) => { accepted++; c.destroy(); });
 await new Promise<void>((r) => listener.listen(0, "0.0.0.0", r));
 const listenPort = (listener.address() as { port: number }).port;
 const daemons: { stop: () => Promise<void> }[] = [];
+const began = Date.now();
 try {
   ownAdded = Bun.spawnSync(["sudo", "-n", "ip", "addr", "add", `${OWN}/32`, "dev", "lo"]).exitCode === 0;
   if (!ownAdded) console.log("SKIP own-address cases: no sudo for `ip addr add`");
@@ -66,6 +69,16 @@ try {
   const stats = JSON.parse((await a.admin("stats e")).replace(/^ok /, "")).apps[0];
   check("stats carry the egress counters: refused and rate limited, no bytes", stats.egress && stats.egress.rate >= 90 && stats.egress.refused >= 150 && Number.isInteger(stats.egress.conn) && !("bytes" in stats.egress), JSON.stringify(stats.egress));
   check("host alive", (await a.get("e.localhost", "/")).status === 200);
+  // The host's log line for a refused connection: one a minute for each app and rule, however many refusals, naming the rule and what to change.
+  await sleep(300);
+  const lines = readFileSync(join(dir, "strict.stderr.log"), "utf8").split("\n").filter((l) => l.startsWith("egress: app e: outbound connection to "));
+  const lineFor = (rule: string) => lines.filter((l) => l.includes(` refused by the ${rule} rule: `));
+  const minutes = 1 + Math.floor((Date.now() - began) / 60000);
+  const rules = ["private-address", "port-25", "rate", ...(ownAdded ? ["own-address"] : [])];
+  check("the host logs at most one line a minute for each app and rule, however many refusals", rules.every((r) => lineFor(r).length >= 1 && lineFor(r).length <= minutes), rules.map((r) => `${r}=${lineFor(r).length}`).join(" "));
+  check("the private-address line names the config line, not SB_EGRESS_ALLOW", lineFor("private-address")[0]?.includes("'egress-allow ") === true && !lines.some((l) => l.includes("SB_EGRESS_ALLOW")), lineFor("private-address")[0] ?? "");
+  check("the port-25 and rate lines say what to change, and the destination is in the line", lineFor("port-25")[0]?.includes(":25 refused") === true && lineFor("port-25")[0]?.includes("'egress-allow ADDRESS'") === true && lineFor("rate")[0]?.includes("no config word") === true, [lineFor("port-25")[0], lineFor("rate")[0]]);
+  if (ownAdded) check("the own-address line names egress-allow and egress-deny", lineFor("own-address")[0]?.includes("'egress-allow ADDRESS'") === true && lineFor("own-address")[0]?.includes("'egress-deny'") === true, lineFor("own-address")[0] ?? "");
   await a.stop();
 
   if (ownAdded) {

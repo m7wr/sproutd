@@ -57,6 +57,8 @@ for (const d of [process.env.KIT_LOG + ".delay." + name, process.env.KIT_LOG + "
   if (fs.existsSync(d)) { Bun.sleepSync(Number(fs.readFileSync(d, "utf8")) * 1000); break; }
 }
 fs.writeFileSync(process.env.KIT_LOG + ".cache", a.includes("--cache") ? a[a.indexOf("--cache") + 1] : "");
+// A compile that dies of a signal, as one the kernel kills for memory does (137).
+if (src.includes("KILLED")) process.kill(process.pid, "SIGKILL");
 if (src.includes("BROKEN")) {
   console.error(JSON.stringify({ reason: "the app did not compile:\\nsrc/index.js:3:7: unexpected token", field: "compile" }));
   process.exit(2);
@@ -189,12 +191,15 @@ test("unchanged source compiles nothing, even with no bun; a change compiles aga
   writeFileSync(join(p, "node_modules/dep/index.js"), "x");
   expect(run(l, ["serve", "./visits"]).err).toBe("");
 
-  // An edit needs a compile, and so bun.
+  // An edit needs a compile, and so bun. Without one the previous build is served, and the line says so (sproutd#200).
   const first = readFileSync(join(p, "src/index.js"), "utf8");
   writeFileSync(join(p, "src/index.js"), first + "\n// edited\n");
   const noBun = run(l, ["serve", "./visits"]);
-  expect(noBun.code).toBe(1);
-  expect(noBun.out).toBe("");
+  expect(noBun.code).toBe(0);
+  expect(noBun.out).toBe("DAEMON sproutd serve ./visits\n");
+  expect(noBun.err).toContain("no compiler installed to compile visits");
+  expect(noBun.err).toContain("sproutd: visits did not compile: its previous build is kept, and served if this sproutd can run it. Fix the error above; then run sproutd serve again.");
+  expect(readFileSync(join(p, ".sproutboat/build/sproutd/module.so"), "utf8")).not.toContain("// edited");
   mkdirSync(l.privateBun);
   writeFileSync(join(l.privateBun, "bun"), stubBun("1.4.5"));
   chmodSync(join(l.privateBun, "bun"), 0o755);
@@ -329,6 +334,103 @@ test("a compile error: the kit's reason with its file:line, the COMPATIBILITY.md
   expect(r.err).toContain("See COMPATIBILITY.md: https://github.com/sproutboat/sproutd/blob/main/COMPATIBILITY.md");
   expect(existsSync(join(l.dir, "visits/.sproutboat/build/sproutd/module.so"))).toBe(false);
   expect(existsSync(join(l.dir, "home/.cache/sproutd/apps")) ? readdirSync(join(l.dir, "home/.cache/sproutd/apps")).filter((f) => !f.startsWith(".")) : []).toEqual([]);
+});
+
+// sproutd#200: one project that does not compile does not stop the others.
+test("a folder with one broken project: the others are served, and the broken one is named with what to do", () => {
+  const l = layout();
+  project(join(l.dir, "apps"), "good");
+  project(join(l.dir, "apps"), "visits", "BROKEN");
+  project(join(l.dir, "apps"), "web"); // after the broken one: the loop goes on past a failure
+  const r = run(l, ["serve", "./apps"]);
+  expect(r.code).toBe(0);
+  expect(r.out).toBe("DAEMON sproutd serve ./apps\n");
+  expect(r.err).toMatch(/sproutd: compiled good in \d+ s/);
+  expect(r.err).toMatch(/sproutd: compiled web in \d+ s/);
+  expect(existsSync(join(l.dir, "apps/web/.sproutboat/build/sproutd/module.so"))).toBe(true);
+  expect(r.err).toContain("sproutd: visits did not compile:");
+  expect(r.err).toContain("src/index.js:3:7: unexpected token");
+  expect(r.err.trimEnd().split("\n").at(-1)).toBe("sproutd: visits is not served: it did not compile. Fix the error above; then run sproutd serve again.");
+  expect(existsSync(join(l.dir, "apps/visits/.sproutboat/build/sproutd/module.so"))).toBe(false);
+});
+
+test("a broken project beside an app compiled already: the compiled one is served", () => {
+  const l = layout();
+  project(join(l.dir, "apps"), "visits", "BROKEN");
+  mkdirSync(join(l.dir, "apps/notes"));
+  for (const f of ["module.so", "wrangler.jsonc", "build.json"]) writeFileSync(join(l.dir, "apps/notes", f), "x");
+  const r = run(l, ["serve", "./apps"]);
+  expect(r.code).toBe(0);
+  expect(r.out).toBe("DAEMON sproutd serve ./apps\n");
+  expect(r.err).toContain("sproutd: visits is not served: it did not compile.");
+  // The same as two targets.
+  const two = run(l, ["serve", "./apps/visits", "./apps/notes"]);
+  expect(two.code).toBe(0);
+  expect(two.out).toBe("DAEMON sproutd serve ./apps/visits ./apps/notes\n");
+});
+
+test("a compile killed by a signal (the kernel's out-of-memory kill) is that project's failure: the others are served", () => {
+  const l = layout();
+  project(join(l.dir, "apps"), "good");
+  project(join(l.dir, "apps"), "visits", "KILLED");
+  project(join(l.dir, "apps"), "web");
+  const r = run(l, ["serve", "./apps"]);
+  expect(r.code).toBe(0);
+  expect(r.out).toBe("DAEMON sproutd serve ./apps\n");
+  expect(r.err).toMatch(/sproutd: compiled web in \d+ s/);
+  expect(r.err).toContain("sproutd: visits is not served: it did not compile.");
+  // Alone, it is nothing to serve: exit 1, as for any failure, not the signal's status.
+  const alone = layout();
+  project(alone.dir, "visits", "KILLED");
+  const one = run(alone, ["serve", "./visits"]);
+  expect(one.code).toBe(1);
+  expect(one.out).toBe("");
+});
+
+test("a broken project beside a deployed release (current -> releases/TS): the release is served", () => {
+  const l = layout();
+  project(join(l.dir, "apps"), "visits", "BROKEN");
+  const rel = join(l.dir, "apps/notes/releases/20261221T000000Z");
+  mkdirSync(rel, { recursive: true });
+  for (const f of ["module.so", "wrangler.jsonc", "build.json"]) writeFileSync(join(rel, f), "x");
+  symlinkSync("releases/20261221T000000Z", join(l.dir, "apps/notes/current"));
+  const r = run(l, ["serve", "./apps"]);
+  expect(r.code).toBe(0);
+  expect(r.out).toBe("DAEMON sproutd serve ./apps\n");
+  expect(r.err).toContain("sproutd: visits is not served: it did not compile.");
+});
+
+test("nothing to serve: every project broken and none built before exits 1, and the daemon is not started", () => {
+  const l = layout();
+  project(join(l.dir, "apps"), "one", "BROKEN");
+  project(join(l.dir, "apps"), "two", "BROKEN");
+  const r = run(l, ["serve", "./apps"]);
+  expect(r.code).toBe(1);
+  expect(r.out).toBe("");
+  expect(r.err).toContain("sproutd: one did not compile:");
+  expect(r.err).toContain("sproutd: two did not compile:");
+  expect(r.err).not.toContain("is not served"); // the errors say it, and the exit says it to a service manager
+});
+
+test("a project with no compile kit is named; a prebuilt app beside it is still served", () => {
+  const l = layout();
+  rmSync(l.kit, { recursive: true });
+  project(join(l.dir, "apps"), "visits");
+  mkdirSync(join(l.dir, "apps/notes"));
+  for (const f of ["module.so", "wrangler.jsonc", "build.json"]) writeFileSync(join(l.dir, "apps/notes", f), "x");
+  const r = run(l, ["serve", "./apps"]);
+  expect(r.code).toBe(0);
+  expect(r.out).toBe("DAEMON sproutd serve ./apps\n");
+  expect(r.err).toContain("no compile kit found to compile visits");
+  expect(r.err).toContain("sproutd: visits is not served: it did not compile. Fix the error above; then run sproutd serve again.");
+  // --watch with no kit: nothing would compile on a save, so the line says to serve again and no watch loop starts.
+  const w = run(l, ["serve", "--watch", "./apps"]);
+  expect(w.code).toBe(0);
+  expect(w.out).toBe("DAEMON sproutd serve ./apps\n");
+  expect(w.err).toContain("sproutd: visits is not served: it did not compile. Fix the error above; then run sproutd serve again.");
+  expect(w.err).not.toContain("next save");
+  expect(w.err).not.toContain("still serves its last build");
+  expect(lingering(l)).toEqual([]);
 });
 
 /** A project whose only config is a wrangler.toml (the stub kit copies the file; the real kit writes the JSON of it). */
@@ -635,6 +737,46 @@ test("sproutd build --out inside the project: the second build is up to date, th
   expect(compiles(l)).toBe(1);
 });
 
+test("sproutd build --out equal to the project folder refuses before compiling and leaves the project untouched", () => {
+  const l = layout();
+  const app = join(l.dir, "app");
+  const wrangler = `{ "name": "app", "main": "src/index.js" }\n`;
+  const source = "export default { fetch() { return new Response('hi') } }\n";
+  mkdirSync(join(app, "src"), { recursive: true });
+  writeFileSync(join(app, "wrangler.json"), wrangler);
+  writeFileSync(join(app, "src/index.js"), source);
+
+  const r = run(l, ["build", "./app", "--out", "./app"]);
+  expect(r.code).not.toBe(0);
+  expect(r.err).toContain("./app");
+  expect(r.err).toContain("project folder itself");
+  expect(readFileSync(join(app, "wrangler.json"), "utf8")).toBe(wrangler);
+  expect(readFileSync(join(app, "src/index.js"), "utf8")).toBe(source);
+  expect(existsSync(join(app, "module.so"))).toBe(false);
+  expect(existsSync(join(app, "wrangler.jsonc"))).toBe(false);
+  expect(compiles(l)).toBe(0);
+
+  // Folder-of-projects form: --out ./apps maps each project to ./apps/NAME (the project folder itself).
+  const alpha = join(l.dir, "apps/alpha");
+  const beta = join(l.dir, "apps/beta");
+  for (const [dir, name] of [[alpha, "alpha"], [beta, "beta"]] as const) {
+    mkdirSync(join(dir, "src"), { recursive: true });
+    writeFileSync(join(dir, "wrangler.json"), `{ "name": "${name}", "main": "src/index.js" }\n`);
+    writeFileSync(join(dir, "src/index.js"), source);
+  }
+  const folder = run(l, ["build", "./apps", "--out", "./apps"]);
+  expect(folder.code).not.toBe(0);
+  expect(folder.err).toMatch(/\.\/apps\/(alpha|beta)/);
+  expect(folder.err).toContain("project folder itself");
+  for (const [dir, name] of [[alpha, "alpha"], [beta, "beta"]] as const) {
+    expect(readFileSync(join(dir, "wrangler.json"), "utf8")).toBe(`{ "name": "${name}", "main": "src/index.js" }\n`);
+    expect(readFileSync(join(dir, "src/index.js"), "utf8")).toBe(source);
+    expect(existsSync(join(dir, "module.so"))).toBe(false);
+    expect(existsSync(join(dir, "wrangler.jsonc"))).toBe(false);
+  }
+  expect(compiles(l)).toBe(0);
+});
+
 test("a build output reached through a symlink inside the project is output too", () => {
   const l = layout();
   const p = project(l.dir, "linked");
@@ -877,6 +1019,23 @@ test("a failed compile keeps the last build serving, is not retried until the so
   await sleep(2500);
   expect(starts(l)).toHaveLength(n); // the same broken source is not compiled again
   expect(readModule(p)).toBe(moduleOf("v1"));
+  writeSrc(p, "v2");
+  await waitFor("the fix", () => readModule(p) === moduleOf("v2"));
+  await s.stop();
+}, 60_000);
+
+test("--watch: a project broken at the start does not stop the others, waits for a save, and is built once fixed", async () => {
+  const l = layout();
+  const good = project(join(l.dir, "apps"), "good", srcOf("g1"));
+  const p = project(join(l.dir, "apps"), "visits", "BROKEN");
+  const s = session(l, ["./apps"], { SPROUTD_WATCH: "poll" });
+  await s.up();
+  expect(readModule(good)).toBe(moduleOf("g1"));
+  expect(s.err()).toContain("sproutd: visits is not served: it did not compile. Fix the error above; it compiles again on the next save.");
+  const n = starts(l).filter((c) => c.name === "visits").length;
+  expect(n).toBe(1);
+  await sleep(2500);
+  expect(starts(l).filter((c) => c.name === "visits")).toHaveLength(n); // the same broken source is not compiled again
   writeSrc(p, "v2");
   await waitFor("the fix", () => readModule(p) === moduleOf("v2"));
   await s.stop();
@@ -1180,7 +1339,8 @@ test("a deleted shared file is a change, not an error in the hash: the compile s
   expect(bothCompiled(run(l, ["serve", "./mono/apps"]).err)).toBe(true);
   rmSync(m.shared);
   const gone = run(l, ["serve", "./mono/apps"]);
-  expect(gone.code).toBe(1);
+  expect(gone.code).toBe(0); // a keeps its previous build, so there is something to serve (sproutd#200)
+  expect(gone.out).toBe("DAEMON sproutd serve ./mono/apps\n");
   expect(gone.err).toContain("sproutd: a did not compile:");
   expect(gone.err).toContain("Could not resolve: ../../../shared/util.js");
   expect(gone.err).not.toMatch(/No such file|cannot open/);
@@ -1510,4 +1670,134 @@ test("build --out into a non-empty folder refuses to replace a folder sproutd di
   const again = run(l, ["build", "./mono/app", "--out", "./release/app"]);
   expect(again.code).toBe(0);
   expect(readFileSync(join(l.dir, "release/app/shared-assets/index.html"), "utf8")).toBe("<h1>one</h1>");
+});
+
+test("build --out copies an assets.directory inside the project at the same relative path, skips dotfiles and symlinks, and replaces on rebuild", () => {
+  const l = layout();
+  const app = project(l.dir, "app");
+  mkdirSync(join(app, "public/css"), { recursive: true });
+  mkdirSync(join(app, "public/img/icons"), { recursive: true });
+  writeFileSync(join(app, "public/index.html"), "<h1>one</h1>");
+  writeFileSync(join(app, "public/css/site.css"), "body{}");
+  writeFileSync(join(app, "public/img/icons/a b.txt"), "icon");
+  writeFileSync(join(app, "public/_headers"), "/*\n  X-A: 1\n");
+  writeFileSync(join(app, "public/.env"), "not copied");
+  mkdirSync(join(app, "public/.git"));
+  writeFileSync(join(app, "public/.git/config"), "[core]\n");
+  writeFileSync(join(app, "public/css/.hidden"), "h");
+  symlinkSync(join(app, "public/index.html"), join(app, "public/link.html"));
+  symlinkSync(join(app, "public/css"), join(app, "public/img/linked-css"));
+  const wranglerText = `{\n  // assets inside the project\n  "name": "app", "main": "src/index.js",\n  "assets": { "directory": "./public", "binding": "ASSETS", },\n}\n`;
+  writeFileSync(join(app, "wrangler.jsonc"), wranglerText);
+
+  const r = run(l, ["build", "./app", "--out", "./release/app"]);
+  expect(r.code).toBe(0);
+  expect(r.err).not.toContain("has static assets");
+  expect(readFileSync(join(l.dir, "release/app/public/index.html"), "utf8")).toBe("<h1>one</h1>");
+  expect(readFileSync(join(l.dir, "release/app/public/css/site.css"), "utf8")).toBe("body{}");
+  expect(readFileSync(join(l.dir, "release/app/public/img/icons/a b.txt"), "utf8")).toBe("icon");
+  expect(readFileSync(join(l.dir, "release/app/public/_headers"), "utf8")).toContain("X-A: 1");
+  expect(existsSync(join(l.dir, "release/app/public/.sproutd-assets-copy"))).toBe(true);
+  for (const skipped of [".env", ".git", "css/.hidden", "link.html", "img/linked-css"]) {
+    expect(existsSync(join(l.dir, "release/app/public", skipped))).toBe(false);
+  }
+  // Relative inside path needs no rewrite: the output wrangler file keeps its exact text.
+  expect(readFileSync(join(l.dir, "release/app/wrangler.jsonc"), "utf8")).toBe(wranglerText);
+
+  // A rebuild replaces the copy: a deleted asset does not linger, an edited one follows.
+  rmSync(join(app, "public/css/site.css"));
+  writeFileSync(join(app, "public/index.html"), "<h1>two</h1>");
+  const again = run(l, ["build", "./app", "--out", "./release/app"]);
+  expect(again.code).toBe(0);
+  expect(again.err).not.toContain("has static assets");
+  expect(existsSync(join(l.dir, "release/app/public/css/site.css"))).toBe(false);
+  expect(readFileSync(join(l.dir, "release/app/public/index.html"), "utf8")).toBe("<h1>two</h1>");
+
+  // A nested relative path (./dist/public) is copied to the same nested path under --out.
+  mkdirSync(join(app, "dist/public"), { recursive: true });
+  writeFileSync(join(app, "dist/public/index.html"), "<h1>nested</h1>");
+  writeFileSync(join(app, "wrangler.jsonc"), `{ "name": "app", "main": "src/index.js", "assets": { "directory": "./dist/public" } }\n`);
+  const nested = run(l, ["build", "./app", "--out", "./release/nested"]);
+  expect(nested.code).toBe(0);
+  expect(nested.err).not.toContain("has static assets");
+  expect(readFileSync(join(l.dir, "release/nested/dist/public/index.html"), "utf8")).toBe("<h1>nested</h1>");
+  expect(existsSync(join(l.dir, "release/nested/dist/public/.sproutd-assets-copy"))).toBe(true);
+  expect(readFileSync(join(l.dir, "release/nested/wrangler.jsonc"), "utf8")).toContain(`"directory": "./dist/public"`);
+
+  // An absolute assets.directory pointing inside the project is copied to its relative path and rewritten.
+  writeFileSync(join(app, "wrangler.jsonc"), `{ "name": "app", "main": "src/index.js", "assets": { "directory": ${JSON.stringify(join(app, "public"))} } }\n`);
+  const abs = run(l, ["build", "./app", "--out", "./release/abs"]);
+  expect(abs.code).toBe(0);
+  expect(abs.err).not.toContain("has static assets");
+  expect(readFileSync(join(l.dir, "release/abs/public/index.html"), "utf8")).toBe("<h1>two</h1>");
+  expect(readFileSync(join(l.dir, "release/abs/wrangler.jsonc"), "utf8")).toContain(`"directory": "./public"`);
+});
+
+test("build --out with an inside assets.directory refuses non-sproutd folders, handles --out inside the project, and leaves '.' or overlapping --out to the note", () => {
+  const l = layout();
+  const app = project(l.dir, "app");
+  mkdirSync(join(app, "public"), { recursive: true });
+  writeFileSync(join(app, "public/index.html"), "<h1>one</h1>");
+  writeFileSync(join(app, "wrangler.jsonc"), `{ "name": "app", "main": "src/index.js", "assets": { "directory": "./public" } }\n`);
+
+  // A pre-existing folder without the marker is refused and left untouched.
+  mkdirSync(join(l.dir, "release/app/public"), { recursive: true });
+  writeFileSync(join(l.dir, "release/app/public/keep.txt"), "mine");
+  const refused = run(l, ["build", "./app", "--out", "./release/app"]);
+  expect(refused.code).not.toBe(0);
+  expect(refused.err).toContain("refusing to replace");
+  expect(refused.err).toContain("not made by sproutd");
+  expect(readFileSync(join(l.dir, "release/app/public/keep.txt"), "utf8")).toBe("mine");
+  expect(existsSync(join(l.dir, "release/app/public/index.html"))).toBe(false);
+  expect(readdirSync(join(l.dir, "release/app")).filter((f) => f.startsWith(".sproutd-assets-"))).toEqual([]);
+
+  // --out inside the project (sibling of public): copies into app/dist/public and does not count as source on the next build.
+  const insideOut = run(l, ["build", "./app", "--out", "./app/dist"]);
+  expect(insideOut.code).toBe(0);
+  expect(insideOut.err).not.toContain("has static assets");
+  expect(readFileSync(join(app, "dist/public/index.html"), "utf8")).toBe("<h1>one</h1>");
+  expect(existsSync(join(app, "dist/public/.sproutd-assets-copy"))).toBe(true);
+  const compiledSoFar = compiles(l);
+  const insideAgain = run(l, ["build", "./app", "--out", "./app/dist"]);
+  expect(insideAgain.code).toBe(0);
+  expect(compiles(l)).toBe(compiledSoFar);
+
+  // --out equal to or inside assets.directory: overlapping, left to the note and never copied into itself.
+  const overlap = run(l, ["build", "./app", "--out", "./app/public"]);
+  expect(overlap.code).toBe(0);
+  expect(overlap.err).toContain("has static assets");
+  expect(existsSync(join(app, "public/public"))).toBe(false);
+
+  // --out equal to the project itself: refused before anything is copied or written (no marker in source, no note).
+  const sameApp = project(l.dir, "sameapp");
+  mkdirSync(join(sameApp, "public"), { recursive: true });
+  writeFileSync(join(sameApp, "public/index.html"), "<h1>same</h1>");
+  writeFileSync(join(sameApp, "wrangler.jsonc"), `{ "name": "sameapp", "main": "src/index.js", "assets": { "directory": "./public" } }\n`);
+  const sameOut = run(l, ["build", "./sameapp", "--out", "./sameapp"]);
+  expect(sameOut.code).not.toBe(0);
+  expect(sameOut.err).toContain("project folder itself");
+  expect(sameOut.err).not.toContain("has static assets");
+  expect(readFileSync(join(sameApp, "public/index.html"), "utf8")).toBe("<h1>same</h1>");
+  expect(existsSync(join(sameApp, "public/.sproutd-assets-copy"))).toBe(false);
+
+  // assets.directory set to "." (the project itself): left to the note so project sources are not copied.
+  const selfApp = project(l.dir, "selfapp");
+  writeFileSync(join(selfApp, "wrangler.jsonc"), `{ "name": "selfapp", "main": "src/index.js", "assets": { "directory": "." } }\n`);
+  const selfOut = run(l, ["build", "./selfapp", "--out", "./release/selfapp"]);
+  expect(selfOut.code).toBe(0);
+  expect(selfOut.err).toContain("has static assets");
+  expect(existsSync(join(l.dir, "release/selfapp/src"))).toBe(false);
+
+  // A nested target whose parent under --out is a symlink is refused rather than writing through the link.
+  const nestedApp = project(l.dir, "nestedapp");
+  mkdirSync(join(nestedApp, "dist/public"), { recursive: true });
+  writeFileSync(join(nestedApp, "dist/public/index.html"), "<h1>nested</h1>");
+  writeFileSync(join(nestedApp, "wrangler.jsonc"), `{ "name": "nestedapp", "main": "src/index.js", "assets": { "directory": "./dist/public" } }\n`);
+  mkdirSync(join(l.dir, "outside-target"), { recursive: true });
+  mkdirSync(join(l.dir, "release/symparent"), { recursive: true });
+  symlinkSync(join(l.dir, "outside-target"), join(l.dir, "release/symparent/dist"));
+  const symRefused = run(l, ["build", "./nestedapp", "--out", "./release/symparent"]);
+  expect(symRefused.code).not.toBe(0);
+  expect(symRefused.err).toContain("refusing to replace");
+  expect(existsSync(join(l.dir, "outside-target/public"))).toBe(false);
 });

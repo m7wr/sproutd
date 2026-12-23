@@ -3,6 +3,8 @@
 #include "internal/internal.h"
 #include "native-host-abi.h"
 #include "host-routes.h"
+#include "strict-number.h"
+#include "due-note.h"
 #include "app-stats.h"
 #include "fork-guard.h"
 #include "config-dropin.h"
@@ -15,6 +17,7 @@
 #include "shard.h"
 #include "app-copies.h"
 #include "listen-probe.h"
+#include "limit-ranges.h"
 #include "app-ports.h"
 #include "state-root.h"
 // The quotas' shared maths is not in the open tree (it leaves with the quota helper); only the slot count is used here.
@@ -660,8 +663,18 @@ struct Worker:Peer {
     active_at=now(CLOCK_MONOTONIC);
     if(quiet_slow){quiet_slow=false;us_timer_set(quiet,quiet_tick,QUIET_FAST_MS,QUIET_FAST_MS);}
   }
+  // uSockets' socket-timeout sweep: a repeating 4 s timer that us_loop_run arms on entry (us_loop_integrate) and that only walks the loop's socket
+  // contexts for sockets whose timeout is due. A worker has no uWS socket and no context: its frontend link, its runtime I/O and its files are plain
+  // fds on us_poll, and its outbound connections are made on threads. So the sweep only woke an idle worker every 4 s to walk nothing. It is disarmed
+  // from the first quiet tick (which fires 500 ms after the loop starts, well before the first sweep), not before Loop::run, which would arm it again.
+  bool sweep_off=false;
+  static void disarm_socket_sweep(){
+    auto* loop=(us_loop_t*)uWS::Loop::get();
+    if(loop->data.sweep_timer)us_timer_set(loop->data.sweep_timer,[](us_timer_t*){},0,0);  // a zero expiry disarms the timerfd
+  }
   static void quiet_tick(us_timer_t* timer){
     Worker* w;memcpy(&w,us_timer_ext(timer),sizeof(w));
+    if(!w->sweep_off){w->sweep_off=true;disarm_socket_sweep();}
     w->sweep_fires();
     w->api->collect_quiet();w->report();
     if(!w->quiet_slow && (!w->hosts_objects || w->sweep_due) && w->timers.empty() && w->streams.empty() && now(CLOCK_MONOTONIC)-w->active_at>=QUIET_FAST_S){
@@ -692,8 +705,8 @@ struct Worker:Peer {
     return true;
   }
   static void baseline_note(Worker* w,const char* arg,size_t length){
-    char* end=nullptr;const std::string n(arg,length);const unsigned long long pos=strtoull(n.c_str(),&end,10);
-    if(!end || *end){fprintf(stderr,"baseline: unreadable position\n");return;}
+    const std::string n(arg,length);uint64_t pos=0;
+    if(!parse_strict_u64(n,pos)){fprintf(stderr,"baseline: unreadable position\n");return;}
     // Only the store's confirmation proves the baselines are in the log, and only an app with the gate (SB_LTX_GATE) has it. Position 0 means "nothing to confirm", not "nothing is
     // confirmed here": for an app without the gate no marker is written whatever the runtime says (a runtime from before the fix wrote one at once for a gate-less app and a reseed then removed files).
     {const char* g=getenv("SB_LTX_GATE");if(!g || strcmp(g,"1")){fprintf(stderr,"baseline: the acknowledgement gate is off for this app: no marker\n");return;}}
@@ -1055,6 +1068,12 @@ static int own_address(const unsigned char* bytes,int length){
   if(!o.known)return 2;
   return egresslimit::is_own(o.cache,bytes,length) || egresslimit::in_nets(o.deny,bytes,length)?1:0;
 }
+// The host's one log line for an outbound connection (connect() or fetch()) the frontend refuses (egresslimit::refusal_log): at most one a minute for each app and rule, written to the host's stderr
+// from the frontend's thread or a connect thread. Not in the app's log and not in a request line.
+static void egress_refusal_log(const std::string& app,egresslimit::Meter& meter,egresslimit::Rule rule,const std::string& host,int port,const std::string& text){
+  uint64_t more=0;
+  if(meter.refusals.due(rule,now(CLOCK_MONOTONIC),more))fprintf(stderr,"%s\n",egresslimit::refusal_log(app,host,port,rule,text,more).c_str());
+}
 static std::atomic<int> egress_threads{0};
 // Threads: a question holds two (the lookup, which cannot be cancelled, and the one that connects). Past SOFT only an app with at most
 // EGRESS_SETUP_UNDER_PRESSURE questions in setup gets more, so a few apps at their cap of 6 cannot take the whole pool; one app alone is capped at 6.
@@ -1066,7 +1085,7 @@ static constexpr int EGRESS_TOTAL_MS=10000,EGRESS_CONNECT_MS=10000,EGRESS_FALLBA
 struct EgressSlot{std::shared_ptr<egresslimit::Meter> meter;~EgressSlot(){meter->leave();}};
 // getaddrinfo has no timeout: it runs on its own thread and the question waits for it only until the deadline. The thread frees its result.
 struct Lookup{std::mutex lock;std::condition_variable done_cv;bool done=false;int rc=-1;addrinfo* res=nullptr;bool abandoned=false;};
-static std::string egress_connect(const std::string& host,int port,int& out,int& kind,const std::shared_ptr<EgressSlot>& slot){
+static std::string egress_connect(const std::string& app,const std::string& host,int port,int& out,int& kind,const std::shared_ptr<EgressSlot>& slot){
   out=-1;kind=2;
   const double deadline=now(CLOCK_MONOTONIC)+EGRESS_TOTAL_MS/1000.0;
   std::string bare=host.size()>2 && host.front()=='[' && host.back()==']'?host.substr(1,host.size()-2):host;
@@ -1090,7 +1109,7 @@ static std::string egress_connect(const std::string& host,int port,int& out,int&
     if(lookup->rc || !lookup->res)return "no could not resolve "+host;
     res=lookup->res;
   }
-  std::string refused;int tries=0;
+  std::string refused;int tries=0;egresslimit::Rule rule=egresslimit::Rule::Private;  // the first refusal's reason and rule
   // An address family that does not route (a host with an IPv6 address and no IPv6 path) must not eat the deadline: a family that failed is tried last for a
   // minute, and while an address of another family is left an attempt waits EGRESS_FALLBACK_MS, not the whole deadline.
   std::vector<addrinfo*> order;for(auto* it=res;it;it=it->ai_next)order.push_back(it);
@@ -1098,17 +1117,17 @@ static std::string egress_connect(const std::string& host,int port,int& out,int&
   for(size_t at=0;at<order.size() && out<0 && tries<EGRESS_MAX_TRIES;at++){
     addrinfo* it=order[at];
     char why[512];
-    if(sb_egress_refused(host.c_str(),it->ai_addr,why,sizeof(why))){if(refused.empty())refused=why;continue;}
+    if(sb_egress_refused(host.c_str(),it->ai_addr,why,sizeof(why))){if(refused.empty()){refused=egresslimit::operator_hint(why);rule=egresslimit::Rule::Private;}continue;}
     {
       const bool v4=it->ai_family==AF_INET;
       const unsigned char* bytes=v4?(const unsigned char*)&((const sockaddr_in*)it->ai_addr)->sin_addr:((const sockaddr_in6*)it->ai_addr)->sin6_addr.s6_addr;
       char ip[INET6_ADDRSTRLEN];
       if(inet_ntop(it->ai_family,bytes,ip,sizeof(ip)) && !sb_egress_allowed(ip)){
-        if(egresslimit::port_refused(port)){if(refused.empty())refused=egresslimit::refusal_port(port);continue;}
+        if(egresslimit::port_refused(port)){if(refused.empty()){refused=egresslimit::refusal_port(port);rule=egresslimit::Rule::Smtp;}continue;}
         if(!egresslimit::own_port_open(port)){
           const int own=own_address(bytes,v4?4:16);
-          if(own==1){if(refused.empty())refused=egresslimit::refusal_own(host,ip,port);continue;}
-          if(own==2){if(refused.empty())refused=egresslimit::refusal_own_unknown(port);continue;}
+          if(own==1){if(refused.empty()){refused=egresslimit::refusal_own(host,ip,port);rule=egresslimit::Rule::Own;}continue;}
+          if(own==2){if(refused.empty()){refused=egresslimit::refusal_own_unknown(port);rule=egresslimit::Rule::OwnUnknown;}continue;}
         }
       }
     }
@@ -1129,6 +1148,7 @@ static std::string egress_connect(const std::string& host,int port,int& out,int&
   freeaddrinfo(res);
   // A connect that was tried and failed is a failure, even when other addresses of the name were refused: refused only when nothing was tried.
   kind=out>=0?0:tries?2:!refused.empty()?1:2;
+  if(kind==1)egress_refusal_log(app,*slot->meter,rule,host,port,refused);
   return out>=0?"ok":tries?"no could not connect to "+host:!refused.empty()?"no "+refused:"no could not connect to "+host;
 }
 static void egress_answer(int socket,std::string text,int fd){
@@ -1203,16 +1223,16 @@ struct Egress:Peer {
     if(!host.compare(0,6,"sbsvc."))return service_ask(host.substr(6),reply);
     // A3: the app's rate first (every question costs a token, a refused one too), then port 25 without a lookup, then the setup cap.
     auto meter=egress_meter(app);
-    if(!meter->bucket.take(now(CLOCK_MONOTONIC))){meter->note(meter->rate_limited);egress_answer(reply,"no "+egresslimit::refusal_rate(),-1);close(reply);return;}
-    if(egresslimit::port_refused((int)port) && egress_allow.empty()){meter->note(meter->refused);egress_answer(reply,"no "+egresslimit::refusal_port((int)port),-1);close(reply);return;}
-    if(!meter->enter()){meter->note(meter->busy);egress_answer(reply,"no "+egresslimit::refusal_busy(),-1);close(reply);return;}
+    if(!meter->bucket.take(now(CLOCK_MONOTONIC))){meter->note(meter->rate_limited);egress_refusal_log(app,*meter,egresslimit::Rule::Rate,host,(int)port,egresslimit::refusal_rate());egress_answer(reply,"no "+egresslimit::refusal_rate(),-1);close(reply);return;}
+    if(egresslimit::port_refused((int)port) && egress_allow.empty()){meter->note(meter->refused);egress_refusal_log(app,*meter,egresslimit::Rule::Smtp,host,(int)port,egresslimit::refusal_port((int)port));egress_answer(reply,"no "+egresslimit::refusal_port((int)port),-1);close(reply);return;}
+    if(!meter->enter()){meter->note(meter->busy);egress_refusal_log(app,*meter,egresslimit::Rule::Setup,host,(int)port,egresslimit::refusal_busy());egress_answer(reply,"no "+egresslimit::refusal_busy(),-1);close(reply);return;}
     auto slot=std::make_shared<EgressSlot>();slot->meter=meter;  // leaves the app's setup when the last thread of this question is done
     // This thread, and the lookup it starts (egress_connect counts that one): past the soft limit an app already holding more than 2 waits.
     const int pool=egress_threads.fetch_add(1);
-    if(pool>=MAX_EGRESS_THREADS-1 || (pool>=EGRESS_SOFT_THREADS && meter->setup.load()>EGRESS_SETUP_UNDER_PRESSURE)){egress_threads--;meter->note(meter->busy);egress_answer(reply,"no fetch() refused: egress busy",-1);close(reply);return;}
+    if(pool>=MAX_EGRESS_THREADS-1 || (pool>=EGRESS_SOFT_THREADS && meter->setup.load()>EGRESS_SETUP_UNDER_PRESSURE)){egress_threads--;meter->note(meter->busy);egress_refusal_log(app,*meter,egresslimit::Rule::Pool,host,(int)port,"fetch() refused: egress busy");egress_answer(reply,"no fetch() refused: egress busy",-1);close(reply);return;}
     *asking=true;
-    std::thread([reply,host,port,asking=asking,meter,slot](){
-      int fd,kind;std::string text=egress_connect(host,(int)port,fd,kind,slot);
+    std::thread([reply,app=app,host,port,asking=asking,meter,slot](){
+      int fd,kind;std::string text=egress_connect(app,host,(int)port,fd,kind,slot);
       meter->note(kind==0?meter->connected:kind==1?meter->refused:meter->failed);
       *asking=false;egress_answer(reply,text,fd);
       if(fd>=0)close(fd);
@@ -1316,16 +1336,16 @@ static std::string describe_services(const std::map<std::string,std::string>& m)
   if(m.empty())return "-";std::string out;for(auto& [b,c]:m)out+=(out.empty()?"":",")+b+"="+c;return out;
 }
 static constexpr long LIMIT_STORAGE_MB_MAX=1l<<20;  // 1 TiB
-static constexpr long LIMIT_MEMORY_MIN=8l<<20,LIMIT_MEMORY_MAX=4096l<<20;
+static constexpr long LIMIT_MEMORY_MIN=LIMIT_MEMORY_MB.lo<<20,LIMIT_MEMORY_MAX=LIMIT_MEMORY_MB.hi<<20;  // bytes; the ranges of cpu-ms, wall-ms and memory-mb are in src/limit-ranges.h, shared with `sproutd serve`
 // "cpu-ms N", "wall-ms N", "memory-mb N" pairs, applied to spec; false on a bad pair.
 static bool parse_limits(const std::vector<std::string>& w,size_t from,AppSpec& spec,bool admin=false){
   if(from>=w.size() || (w.size()-from)%2)return false;
   AppSpec out=spec;
   for(size_t i=from;i<w.size();i+=2){
     char* e;long v=strtol(w[i+1].c_str(),&e,10);if(*e)return false;
-    if(w[i]=="cpu-ms" && v>=10 && v<=600000)out.cpu=v/1000.0;
-    else if(w[i]=="wall-ms" && v>=100 && v<=600000)out.wall=v/1000.0;
-    else if(w[i]=="memory-mb" && (v<<20)>=LIMIT_MEMORY_MIN && (v<<20)<=LIMIT_MEMORY_MAX)out.memory=v<<20;
+    if(w[i]=="cpu-ms" && limit_in_range(LIMIT_CPU_MS,v))out.cpu=v/1000.0;
+    else if(w[i]=="wall-ms" && limit_in_range(LIMIT_WALL_MS,v))out.wall=v/1000.0;
+    else if(w[i]=="memory-mb" && limit_in_range(LIMIT_MEMORY_MB,v))out.memory=v<<20;
     else if(w[i]=="storage-mb" && v>=1 && v<=LIMIT_STORAGE_MB_MAX)out.storage=v<<20;
     else if(w[i]=="do-idle-ms" && (v==0 || (v>=100 && v<=600000)))out.do_idle=v;  // how long an idle object stays in memory; 0 keeps every object
     else if(w[i]=="objects" && v>=1 && v<=100000)out.do_max=v;                    // most Durable Objects awake in the worker
@@ -2455,7 +2475,7 @@ struct App:Peer {
     // an app with copies must not have (the deploy said it had none; if the runtime says otherwise, the copies end).
     if(copy_of){
       if(!text.compare(0,3,"do ")){copy_of->do_note=text.substr(3);copy_of->retire_copies();}
-      else if(!text.compare(0,4,"due ")){char* end=nullptr;const double at=strtod(text.c_str()+4,&end);if(end && !*end)copy_of->due_by(at);}  // a queue send on a copy: the primary delivers it
+      else if(!text.compare(0,4,"due ")){double at=0;if(parse_due_time(text.c_str()+4,at))copy_of->due_by(at);}  // a queue send on a copy: the primary delivers it
       return;
     }
     if(primary)return;
@@ -2480,11 +2500,11 @@ struct App:Peer {
       if(list!=crons){crons=std::move(list);const double t=now(CLOCK_MONOTONIC);if(t-crons_saved_at>=10){crons_saved_at=t;state_dirty=true;crons_save_due=false;}else crons_save_due=true;}
       return;
     }
-    char* end=nullptr;
-    if(!text.compare(0,4,"due ")){double at=strtod(text.c_str()+4,&end);if(end && !*end)due_by(at);return;}
+    double at=0;
+    if(!text.compare(0,4,"due ")){if(parse_due_time(text.c_str()+4,at))due_by(at);return;}
     // Plan 018: the runtime's Durable Object counters (objects_awake=N evicted_idle=N ...), the last one kept per app.
     if(!text.compare(0,3,"do ")){do_note=text.substr(3);retire_copies();return;}
-    if(!text.compare(0,5,"next ")){double at=strtod(text.c_str()+5,&end);if(end && !*end){due_known=true;due_at=at<0?-1:at;}return;}
+    if(!text.compare(0,5,"next ")){if(parse_due_time(text.c_str()+5,at)){due_known=true;due_at=at<0?-1:at;}return;}
   }
   // Delivers trigger KIND to the worker (waking it if it sleeps) with header x-sb-trigger.
   void trigger(const std::string& kind,const std::string& body,std::function<void(int)> done,const std::string& detail=std::string()){
@@ -3992,7 +4012,7 @@ struct AdminConn:Peer {
     if(w[0]=="limits" && w.size()>=2){
       App* app=find(w[1]);if(!app)return reply("error unknown app");
       const bool limits_given=w.size()>2;
-      if(w.size()>2 && !parse_limits(w,2,app->spec,true))return reply("error usage: limits ID [cpu-ms 10-600000] [wall-ms 100-600000] [memory-mb 8-4096] [storage-mb 1-1048576] [do-idle-ms 0|100-600000] [objects 1-100000] [do-wait-ms 10-600000]");  // (the text a generation before copies printed; `copies 0` is the off switch, `copies 1` comes with a deploy: docs/operations.md, section 10)
+      if(w.size()>2 && !parse_limits(w,2,app->spec,true))return reply("error usage: limits ID [cpu-ms "+limit_range_text(LIMIT_CPU_MS)+"] [wall-ms "+limit_range_text(LIMIT_WALL_MS)+"] [memory-mb "+limit_range_text(LIMIT_MEMORY_MB)+"] [storage-mb 1-1048576] [do-idle-ms 0|100-600000] [objects 1-100000] [do-wait-ms 10-600000]");  // (the text a generation before copies printed; `copies 0` is the off switch, `copies 1` comes with a deploy: docs/operations.md, section 10)
       if(limits_given)app->sync_copy_limits();
       reply("ok "+w[1]+" "+describe_limits(app->spec));return;
     }
